@@ -1,0 +1,248 @@
+{
+  "name": "SerpApi job search and alerts to Python and Telegram",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "normalized-job-relay",
+        "authentication": "headerAuth",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "8e85e87d-1b08-4f20-a890-85855df15101",
+      "name": "Receive normalized job from Python or alert source",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ],
+      "webhookId": "f45287d8-31fc-41fb-8298-3d601b1cb1a5",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_N8N_CREDENTIAL_ID",
+          "name": "Python job API bearer token"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8765/process-job",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.body || $json }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "5bca4dca-c851-42f3-914a-7aa2942b8414",
+      "name": "Process job in Python",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_N8N_CREDENTIAL_ID",
+          "name": "Python job API bearer token"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c0f1f22e-9bcb-4a80-90d9-9175011b981a",
+              "leftValue": "={{ $json.passed }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "32d98212-e529-4746-ad50-b84ec0f6faab",
+      "name": "Passed score threshold?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        720,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const result = $('Process job in Python').first().json;\nif (!result.passed || !result.pdf_base64 || !result.pdf_filename) {\n  throw new Error('Python response is missing an approved job PDF.');\n}\nconst buffer = Buffer.from(result.pdf_base64, 'base64');\nconst binary = await this.helpers.prepareBinaryData(buffer, result.pdf_filename, 'application/pdf');\nreturn [{ json: { job_id: result.job.id }, binary: { data: binary } }];"
+      },
+      "id": "fa09b06d-22ec-451f-a865-09db05ff5901",
+      "name": "Prepare adapted resume PDF",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendDocument",
+        "chatId": "REPLACE_WITH_TELEGRAM_CHAT_ID",
+        "binaryData": true,
+        "binaryPropertyName": "data",
+        "additionalFields": {
+          "caption": "={{ $('Process job in Python').first().json.telegram_message }}",
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "26a8840a-5d1f-4514-9449-e62290cc2a36",
+      "name": "Send adapted resume to Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1440,
+        200
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "REPLACE_WITH_N8N_TELEGRAM_CREDENTIAL_ID",
+          "name": "Telegram bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8765/delivery-status",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { job_id: $('Prepare adapted resume PDF').first().json.job_id, status: 'sent' } }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "f3b12c00-ea16-48ea-8f78-749bb10da030",
+      "name": "Confirm Telegram delivery",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1680,
+        200
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_N8N_CREDENTIAL_ID",
+          "name": "Python job API bearer token"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Receive normalized job from Python or alert source": {
+      "main": [
+        [
+          {
+            "node": "Process job in Python",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process job in Python": {
+      "main": [
+        [
+          {
+            "node": "Passed score threshold?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Passed score threshold?": {
+      "main": [
+        [
+          {
+            "node": "Prepare adapted resume PDF",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Prepare adapted resume PDF": {
+      "main": [
+        [
+          {
+            "node": "Send adapted resume to Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send adapted resume to Telegram": {
+      "main": [
+        [
+          {
+            "node": "Confirm Telegram delivery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Sao_Paulo"
+  },
+  "versionId": "d32f0305-e0d2-48c3-a476-0f5319a8daec",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

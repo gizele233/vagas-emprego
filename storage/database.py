@@ -1,0 +1,228 @@
+import sqlite3
+from pathlib import Path
+
+from models import JobPosting, MatchResult
+
+
+class JobDatabase:
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._initialize()
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.path, timeout=30)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA foreign_keys=ON")
+        return connection
+
+    def _initialize(self) -> None:
+        with self._connect() as connection:
+            connection.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS jobs (
+                    id TEXT PRIMARY KEY,
+                    source TEXT NOT NULL,
+                    company TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    url TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    location TEXT NOT NULL DEFAULT '',
+                    work_model TEXT NOT NULL DEFAULT 'Não informado',
+                    employment_type TEXT NOT NULL DEFAULT '',
+                    posted_at TEXT,
+                    collected_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    score INTEGER,
+                    profile TEXT,
+                    match_reason TEXT,
+                    message_sent_at TEXT,
+                    webhook_sent_at TEXT,
+                    notified_at TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_jobs_pending
+                    ON jobs(score, notified_at);
+                CREATE TABLE IF NOT EXISTS app_state (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                """
+            )
+            columns = {
+                row["name"] for row in connection.execute("PRAGMA table_info(jobs)")
+            }
+            if "message_sent_at" not in columns:
+                connection.execute("ALTER TABLE jobs ADD COLUMN message_sent_at TEXT")
+            if "webhook_sent_at" not in columns:
+                connection.execute("ALTER TABLE jobs ADD COLUMN webhook_sent_at TEXT")
+
+    def save_job(self, job: JobPosting) -> bool:
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                INSERT OR IGNORE INTO jobs
+                (id, source, company, title, url, description, location, work_model,
+                 employment_type, posted_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    job.id,
+                    job.source,
+                    job.company,
+                    job.title,
+                    str(job.url),
+                    job.description,
+                    job.location,
+                    job.work_model,
+                    job.employment_type,
+                    job.posted_at,
+                ),
+            )
+            return cursor.rowcount == 1
+
+    def pending_jobs(self) -> list[JobPosting]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM jobs WHERE score IS NULL ORDER BY collected_at"
+            ).fetchall()
+        return [
+            JobPosting(
+                id=row["id"],
+                source=row["source"],
+                company=row["company"],
+                title=row["title"],
+                url=row["url"],
+                description=row["description"],
+                location=row["location"],
+                work_model=row["work_model"],
+                employment_type=row["employment_type"],
+                posted_at=row["posted_at"],
+            )
+            for row in rows
+        ]
+
+    def save_match(self, job_id: str, result: MatchResult) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE jobs SET score=?, profile=?, match_reason=? WHERE id=?",
+                (result.score, result.profile, result.reason, job_id),
+            )
+
+    def get_match(self, job_id: str) -> MatchResult | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT score, profile, match_reason FROM jobs WHERE id=?",
+                (job_id,),
+            ).fetchone()
+        if row is None or row["score"] is None or row["profile"] is None:
+            return None
+        return MatchResult(
+            score=row["score"],
+            profile=row["profile"],
+            reason=row["match_reason"] or "Aderência identificada pelo matcher.",
+            passed=row["score"] >= 70,
+        )
+
+    def unnotified_matches(self, minimum_score: int) -> list[tuple[JobPosting, MatchResult]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM jobs
+                WHERE score >= ? AND notified_at IS NULL
+                ORDER BY score DESC, collected_at
+                """,
+                (minimum_score,),
+            ).fetchall()
+        pairs = []
+        for row in rows:
+            job = JobPosting(
+                id=row["id"],
+                source=row["source"],
+                company=row["company"],
+                title=row["title"],
+                url=row["url"],
+                description=row["description"],
+                location=row["location"],
+                work_model=row["work_model"],
+                employment_type=row["employment_type"],
+                posted_at=row["posted_at"],
+            )
+            match = MatchResult(
+                score=row["score"],
+                profile=row["profile"],
+                reason=row["match_reason"] or "Aderência identificada pelo matcher.",
+                passed=True,
+            )
+            pairs.append((job, match))
+        return pairs
+
+    def mark_notified(self, job_id: str) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE jobs SET notified_at=CURRENT_TIMESTAMP WHERE id=?",
+                (job_id,),
+            )
+
+    def was_notified(self, job_id: str) -> bool:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT notified_at FROM jobs WHERE id=?", (job_id,)
+            ).fetchone()
+        return bool(row and row["notified_at"])
+
+    def has_job(self, job_id: str) -> bool:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT 1 FROM jobs WHERE id=?", (job_id,)
+            ).fetchone()
+        return row is not None
+
+    def message_was_sent(self, job_id: str) -> bool:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT message_sent_at FROM jobs WHERE id=?", (job_id,)
+            ).fetchone()
+        return bool(row and row["message_sent_at"])
+
+    def mark_message_sent(self, job_id: str) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE jobs SET message_sent_at=CURRENT_TIMESTAMP WHERE id=?",
+                (job_id,),
+            )
+
+    def webhook_was_sent_recently(self, job_id: str) -> bool:
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT webhook_sent_at
+                FROM jobs
+                WHERE id=? AND webhook_sent_at > datetime('now', '-24 hours')
+                """,
+                (job_id,),
+            ).fetchone()
+        return row is not None
+
+    def mark_webhook_sent(self, job_id: str) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE jobs SET webhook_sent_at=CURRENT_TIMESTAMP WHERE id=?",
+                (job_id,),
+            )
+
+    def get_state(self, key: str) -> str | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT value FROM app_state WHERE key=?", (key,)
+            ).fetchone()
+        return row["value"] if row else None
+
+    def set_state(self, key: str, value: str) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO app_state (key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value
+                """,
+                (key, value),
+            )

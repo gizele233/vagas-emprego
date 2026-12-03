@@ -1,0 +1,17 @@
+{
+  "search_keywords": [
+    "desenvolvedor frontend",
+    "frontend developer",
+    "desenvolvedor fullstack",
+    "fullstack developer",
+    "engenheiro de software frontend"
+  ],
+  "work_model": ["Remoto"],
+  "serpapi": {
+    "location": "Brazil",
+    "gl": "br",
+    "hl": "pt-BR",
+    "google_domain": "google.com.br",
+    "query_suffix": "remoto"
+  }
+}

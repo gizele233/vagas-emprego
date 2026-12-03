@@ -1,0 +1,48 @@
+{
+  "candidate": {
+    "full_name": "Seu Nome",
+    "headline": "Desenvolvedor(a) Frontend Pleno | Backend Júnior",
+    "location": "Cidade, Estado, Brasil",
+    "work_model_preference": ["Remoto"],
+    "contact": {
+      "email": "email@example.com",
+      "phone": "",
+      "linkedin": "",
+      "github": "",
+      "portfolio": ""
+    },
+    "languages": []
+  },
+  "seniority_profile": {
+    "frontend_level": "Pleno",
+    "backend_level": "Júnior",
+    "fullstack_positioning": "Foco principal em desenvolvimento frontend."
+  },
+  "ai_background": {
+    "level": "Em formação prática",
+    "focus_areas": ["Engenharia de Prompt", "CrewAI", "MCP", "n8n", "Make"],
+    "notes": "Descreva apenas conhecimentos e projetos reais."
+  },
+  "summaries": {
+    "frontend_pleno": "Resumo profissional baseado exclusivamente em experiências reais.",
+    "fullstack_front_heavy": "Resumo profissional baseado exclusivamente em experiências reais.",
+    "fullstack_balanced": "Resumo profissional baseado exclusivamente em experiências reais.",
+    "fullstack_ai_applied": "Resumo profissional baseado exclusivamente em experiências reais."
+  },
+  "skills": {
+    "frontend_core": [],
+    "frontend_practices": [],
+    "backend_junior": [],
+    "ai_and_automation": [],
+    "tools_and_workflow": []
+  },
+  "experiences": [],
+  "projects": [],
+  "education": [],
+  "certifications_and_courses": [],
+  "application_notes": {
+    "salary_expectation": "",
+    "notice_period": "",
+    "key_talking_points": []
+  }
+}

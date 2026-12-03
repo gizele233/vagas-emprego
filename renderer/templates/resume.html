@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <title>{{ candidate.full_name }} — {{ target_role }}</title>
+  <style>
+    @page {
+      size: A4;
+      margin: 14mm 16mm;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: "Helvetica Neue", Arial, sans-serif;
+      font-size: 10pt;
+      line-height: 1.42;
+      color: #1f2937;
+      background: #ffffff;
+    }
+
+    /* Cabeçalho */
+    header {
+      border-bottom: 1.5px solid #111827;
+      padding-bottom: 8px;
+      margin-bottom: 12px;
+    }
+
+    h1 {
+      font-size: 18pt;
+      font-weight: 700;
+      color: #111827;
+      letter-spacing: 0.3px;
+      text-transform: uppercase;
+    }
+
+    .target-role {
+      font-size: 11.5pt;
+      font-weight: 600;
+      color: #1e40af;
+      margin-top: 2px;
+    }
+
+    .contact-line {
+      font-size: 9pt;
+      color: #374151;
+      margin-top: 5px;
+    }
+
+    .contact-line a {
+      color: #1f2937;
+      text-decoration: none;
+    }
+
+    /* Seções */
+    section {
+      margin-bottom: 11px;
+    }
+
+    h2 {
+      font-size: 10.5pt;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      color: #111827;
+      border-bottom: 1px solid #d1d5db;
+      padding-bottom: 2px;
+      margin-bottom: 6px;
+      page-break-after: avoid;
+    }
+
+    .summary-text {
+      text-align: left;
+      color: #1f2937;
+    }
+
+    /* Competências Técnicas */
+    .skills-list {
+      list-style: none;
+    }
+
+    .skills-list li {
+      margin-bottom: 3px;
+    }
+
+    .skill-category {
+      font-weight: 700;
+      color: #111827;
+    }
+
+    /* Experiência Profissional */
+    .experience-item {
+      margin-bottom: 9px;
+      page-break-inside: avoid;
+    }
+
+    .exp-header {
+      display: block;
+    }
+
+    .exp-role-company {
+      font-size: 10.2pt;
+      font-weight: 700;
+      color: #111827;
+    }
+
+    .exp-meta {
+      font-size: 9pt;
+      color: #4b5563;
+    }
+
+    .exp-bullets {
+      margin-top: 4px;
+      padding-left: 16px;
+    }
+
+    .exp-bullets li {
+      margin-bottom: 2.5px;
+    }
+
+    /* Formação e Cursos */
+    .edu-item {
+      display: block;
+      margin-bottom: 3px;
+    }
+
+    .edu-title {
+      font-weight: 700;
+      color: #111827;
+    }
+
+    .courses-list {
+      padding-left: 16px;
+    }
+
+    .courses-list li {
+      margin-bottom: 2px;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Cabeçalho com o título exato da vaga para ATS -->
+  <header>
+    <h1>{{ candidate.full_name }}</h1>
+    <div class="target-role">{{ target_role }}</div>
+    <div class="contact-line">
+      {{ candidate.location }} | {{ candidate.contact.phone }} | {{ candidate.contact.email }}<br />
+      LinkedIn: <a href="{{ candidate.contact.linkedin }}">{{ candidate.contact.linkedin }}</a> |
+      GitHub: <a href="{{ candidate.contact.github }}">{{ candidate.contact.github }}</a>
+      {% if candidate.contact.portfolio %}
+      | Portfólio: <a href="{{ candidate.contact.portfolio }}">{{ candidate.contact.portfolio }}</a>
+      {% endif %}
+    </div>
+  </header>
+
+  <!-- Resumo Profissional adaptado -->
+  <section>
+    <h2>Resumo Profissional</h2>
+    <p class="summary-text">{{ tailored_summary }}</p>
+  </section>
+
+  <!-- Competências Técnicas ordenadas por relevância para a vaga -->
+  <section>
+    <h2>Competências Técnicas</h2>
+    <ul class="skills-list">
+      {% for group in skill_groups %}
+      <li>
+        <span class="skill-category">{{ group.label }}:</span> {{ group["items"] | join(", ") }}
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+
+  <!-- Experiência Profissional (cargos reais preservados, bullets priorizados) -->
+  <section>
+    <h2>Experiência Profissional</h2>
+    {% for exp in experiences %}
+    <div class="experience-item">
+      <div class="exp-header">
+        <span class="exp-role-company">{{ exp.role }} — {{ exp.company }}</span>
+        <span class="exp-meta">{{ exp.period }} | {{ exp.location }}</span>
+      </div>
+      <ul class="exp-bullets">
+        {% for bullet in exp.highlights %}
+        <li>{{ bullet }}</li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endfor %}
+  </section>
+
+  <!-- Projetos (exibido automaticamente quando você adicionar itens no JSON) -->
+  {% if projects %}
+  <section>
+    <h2>Projetos Relevantes</h2>
+    {% for proj in projects %}
+    <div class="experience-item">
+      <div class="exp-header">
+        <span class="exp-role-company">{{ proj.name }}</span>
+        <span class="exp-meta">{{ proj.stack | join(", ") }}</span>
+      </div>
+      <p>{{ proj.summary }}{% if proj.url %} ({{ proj.url }}){% endif %}</p>
+    </div>
+    {% endfor %}
+  </section>
+  {% endif %}
+
+  <!-- Formação Acadêmica -->
+  <section>
+    <h2>Formação Acadêmica</h2>
+    {% for edu in education %}
+    <div class="edu-item">
+      <span><span class="edu-title">{{ edu.degree }}</span> — {{ edu.institution }}</span>
+      <span class="exp-meta">{{ edu.start_date }} – {{ edu.end_date }}</span>
+    </div>
+    {% endfor %}
+  </section>
+
+  <!-- Formação Complementar -->
+  {% if certifications_and_courses %}
+  <section>
+    <h2>Formação Complementar</h2>
+    <ul class="courses-list">
+      {% for course in certifications_and_courses %}
+      <li><strong>{{ course.name }}</strong> — {{ course.issuer }} ({{ course.year }})</li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
+  <!-- Idiomas -->
+  {% if candidate.languages %}
+  <section>
+    <h2>Idiomas</h2>
+    <p>
+      {% for lang in candidate.languages %}
+      <strong>{{ lang.language }}:</strong> {{ lang.level }}{% if not loop.last %} | {% endif %}
+      {% endfor %}
+    </p>
+  </section>
+  {% endif %}
+
+</body>
+</html>

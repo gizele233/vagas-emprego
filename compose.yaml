@@ -1,0 +1,63 @@
+services:
+  python:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    environment:
+      N8N_INGEST_HOST: 0.0.0.0
+      N8N_INGEST_PORT: 8765
+      DATABASE_PATH: /app/data/jobs.db
+      BASE_RESUME_PATH: /app/base_resume.json
+      OUTPUT_DIR: /app/output
+    volumes:
+      - ./base_resume.json:/app/base_resume.json:ro
+      - python_data:/app/data
+      - generated_pdfs:/app/output
+    expose:
+      - "8765"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health', timeout=3)"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - app_network
+
+  n8n:
+    image: n8nio/n8n:latest
+    depends_on:
+      python:
+        condition: service_healthy
+    environment:
+      N8N_HOST: 0.0.0.0
+      N8N_PORT: 5678
+      N8N_PROTOCOL: http
+      N8N_EDITOR_BASE_URL: ${N8N_EDITOR_BASE_URL:-http://localhost:5678/}
+      WEBHOOK_URL: ${N8N_EDITOR_BASE_URL:-http://localhost:5678/}
+      GENERIC_TIMEZONE: ${GENERIC_TIMEZONE:-America/Fortaleza}
+      TZ: ${GENERIC_TIMEZONE:-America/Fortaleza}
+      N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
+    ports:
+      - "127.0.0.1:5678:5678"
+    volumes:
+      - n8n_data:/home/node/.n8n
+    restart: unless-stopped
+    networks:
+      - app_network
+
+volumes:
+  n8n_data:
+  python_data:
+  generated_pdfs:
+
+networks:
+  app_network:
+    driver: bridge

@@ -1,0 +1,314 @@
+import json
+import socket
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+import pytest
+
+from collector.n8n_webhook import N8nProcessingServer
+from models import MatchResult, TailoredResume
+from storage.database import JobDatabase
+
+
+TOKEN = "t" * 32
+
+
+@pytest.fixture
+def api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    database = JobDatabase(tmp_path / "jobs.db")
+    resume = {"candidate": {"full_name": "Candidata Exemplo"}}
+    tailored = TailoredResume(
+        target_role="Desenvolvedora Frontend Pleno",
+        tailored_summary="Resumo factual.",
+        skill_groups=[],
+        experiences=[],
+        projects=[],
+        education=[],
+        certifications_and_courses=[],
+        adaptations=["Headline adaptada."],
+        application_notes={},
+    )
+    pdf_path = tmp_path / "curriculo.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4 fake test pdf")
+
+    async def score_job(*args):
+        return MatchResult(
+            score=88,
+            profile="frontend_pleno",
+            reason="Aderência de teste.",
+            passed=True,
+        )
+
+    monkeypatch.setattr("collector.n8n_webhook.score_job", score_job)
+    async def tailor_resume(*args):
+        return tailored
+
+    monkeypatch.setattr("collector.n8n_webhook.tailor_resume", tailor_resume)
+    monkeypatch.setattr("collector.n8n_webhook.render_pdf", lambda *args: pdf_path)
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    server = N8nProcessingServer(
+        host="127.0.0.1",
+        port=port,
+        token=TOKEN,
+        database=database,
+        resume=resume,
+        output_dir=str(tmp_path),
+        minimum_score=70,
+    )
+    server.start()
+    try:
+        yield f"http://127.0.0.1:{port}", database
+    finally:
+        server.stop()
+
+
+def request(api_url: str, path: str, body: dict, token: str = TOKEN):
+    headers = {"Content-Type": "application/json"}
+    headers["Authorization"] = "Bearer " + token
+    req = Request(
+        f"{api_url}{path}",
+        data=json.dumps(body).encode(),
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urlopen(req, timeout=3) as response:
+            return response.status, json.loads(response.read())
+    except HTTPError as error:
+        return error.code, json.loads(error.read())
+
+
+def valid_job() -> dict:
+    return {
+        "source": "LinkedIn",
+        "title": "Desenvolvedora Frontend",
+        "company": "Exemplo",
+        "url": "https://example.com/vaga/123",
+        "description": "React, TypeScript e APIs REST.",
+    }
+
+
+def test_process_job_returns_pdf_for_qualified_job(api):
+    api_url, database = api
+    status, result = request(api_url, "/process-job", valid_job())
+
+    assert status == 200
+    assert result["passed"] is True
+    assert result["match"]["score"] == 88
+    assert result["pdf_filename"] == "curriculo.pdf"
+    assert result["pdf_base64"]
+
+
+def test_process_job_accepts_serpapi_and_preserves_search_id(api):
+    api_url, database = api
+    job = {
+        **valid_job(),
+        "source": "SerpApi",
+        "id": "serpapi-stable-job-id",
+    }
+
+    status, result = request(api_url, "/process-job", job)
+
+    assert status == 200
+    assert result["job"]["id"] == "serpapi-stable-job-id"
+    assert database.has_job("serpapi-stable-job-id")
+
+
+def test_process_job_score_69_does_not_return_pdf(api, monkeypatch):
+    api_url, _ = api
+
+    async def score_below_threshold(*args):
+        return MatchResult(
+            score=69,
+            profile="frontend_pleno",
+            reason="Aderência abaixo do corte.",
+            passed=False,
+        )
+
+    monkeypatch.setattr("collector.n8n_webhook.score_job", score_below_threshold)
+    status, result = request(api_url, "/process-job", valid_job())
+
+    assert status == 200
+    assert result["passed"] is False
+    assert "pdf_base64" not in result
+    assert "telegram_message" not in result
+
+
+def test_process_job_score_70_returns_pdf(api, monkeypatch):
+    api_url, _ = api
+
+    async def score_at_threshold(*args):
+        return MatchResult(
+            score=70,
+            profile="frontend_pleno",
+            reason="Aderência no limite configurado.",
+            passed=True,
+        )
+
+    monkeypatch.setattr("collector.n8n_webhook.score_job", score_at_threshold)
+    status, result = request(api_url, "/process-job", valid_job())
+
+    assert status == 200
+    assert result["passed"] is True
+    assert result["match"]["score"] == 70
+    assert result["pdf_base64"]
+
+
+def test_process_job_rejects_mandatory_english_before_matching(api, monkeypatch):
+    api_url, database = api
+
+    async def scoring_must_not_run(*args):
+        raise AssertionError("Rejected job should not be scored.")
+
+    monkeypatch.setattr("collector.n8n_webhook.score_job", scoring_must_not_run)
+    job = {
+        **valid_job(),
+        "description": "Inglês fluente obrigatório.",
+    }
+
+    status, result = request(api_url, "/process-job", job)
+
+    assert status == 200
+    assert result["passed"] is False
+    assert result["rejected"] is True
+    assert result["reason"] == "Vaga descartada: exige inglês."
+    assert "match" not in result
+    assert not database.has_job(result["job"]["id"])
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Especialista Frontend",
+        "Engineering Manager",
+        "Tech Lead Frontend",
+    ],
+)
+def test_process_job_rejects_excluded_titles_before_matching(api, monkeypatch, title):
+    api_url, database = api
+
+    async def scoring_must_not_run(*args):
+        raise AssertionError("Excluded title should not be scored.")
+
+    monkeypatch.setattr("collector.n8n_webhook.score_job", scoring_must_not_run)
+    job = {**valid_job(), "title": title}
+
+    status, result = request(api_url, "/process-job", job)
+
+    assert status == 200
+    assert result["passed"] is False
+    assert result["rejected"] is True
+    assert result["reason"] == (
+        "Vaga descartada: título de especialista, gestão ou liderança técnica."
+    )
+    assert "match" not in result
+    assert not database.has_job(result["job"]["id"])
+
+
+def test_process_job_rejects_mobile_role_before_matching(api, monkeypatch):
+    api_url, database = api
+
+    async def scoring_must_not_run(*args):
+        raise AssertionError("Mobile-focused job should not be scored.")
+
+    monkeypatch.setattr("collector.n8n_webhook.score_job", scoring_must_not_run)
+    job = {
+        **valid_job(),
+        "title": "Desenvolvedor Frontend",
+        "description": "Desenvolvimento de aplicativo mobile com React Native.",
+    }
+
+    status, result = request(api_url, "/process-job", job)
+
+    assert status == 200
+    assert result["passed"] is False
+    assert result["rejected"] is True
+    assert result["reason"] == "Vaga descartada: foco em desenvolvimento mobile."
+    assert "match" not in result
+    assert not database.has_job(result["job"]["id"])
+
+
+def test_process_job_php_focused_role_is_scored_and_does_not_get_pdf(api, monkeypatch):
+    api_url, _ = api
+
+    async def score_php_role(*args):
+        return MatchResult(
+            score=59,
+            profile="backend_jr",
+            reason="Stack principal PHP sem React.",
+            passed=False,
+        )
+
+    monkeypatch.setattr("collector.n8n_webhook.score_job", score_php_role)
+    job = {
+        **valid_job(),
+        "title": "Desenvolvedor Backend PHP",
+        "description": "PHP, Laravel e MySQL.",
+    }
+
+    status, result = request(api_url, "/process-job", job)
+
+    assert status == 200
+    assert result["passed"] is False
+    assert result["match"]["score"] == 59
+    assert "pdf_base64" not in result
+    assert "telegram_message" not in result
+
+
+def test_process_job_keeps_react_role_with_incidental_php_mention(api, monkeypatch):
+    api_url, _ = api
+    job = {
+        **valid_job(),
+        "description": "React e TypeScript; integração com serviço legado em PHP.",
+    }
+
+    status, result = request(api_url, "/process-job", job)
+
+    assert status == 200
+    assert result["passed"] is True
+    assert result["match"]["score"] == 88
+
+
+def test_delivery_callback_marks_job_as_notified_and_deduplicates(api):
+    api_url, database = api
+    _, result = request(api_url, "/process-job", valid_job())
+    job_id = result["job"]["id"]
+
+    status, callback = request(
+        api_url,
+        "/delivery-status",
+        {"job_id": job_id, "status": "sent"},
+    )
+    assert status == 200
+    assert callback["ok"] is True
+    assert database.was_notified(job_id)
+
+    status, duplicate = request(api_url, "/process-job", valid_job())
+    assert status == 200
+    assert duplicate["duplicate"] is True
+    assert "pdf_base64" not in duplicate
+
+
+def test_process_job_requires_valid_token_and_single_job(api):
+    api_url, _ = api
+
+    status, unauthorized = request(api_url, "/process-job", valid_job(), "bad")
+    assert status == 401
+    assert unauthorized["error"] == "unauthorized"
+
+    status, invalid = request(api_url, "/process-job", {"jobs": [valid_job()]})
+    assert status == 400
+    assert invalid["error"] == "invalid_request_body"
+
+
+def test_search_jobs_route_is_not_exposed(api):
+    api_url, _ = api
+
+    status, result = request(api_url, "/search-jobs", {}, "bad")
+
+    assert status == 404
+    assert result["error"] == "not_found"
