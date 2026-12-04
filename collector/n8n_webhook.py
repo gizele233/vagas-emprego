@@ -76,12 +76,12 @@ def process_alert(
         posted_at=alert.posted_at,
     )
 
-    if database.was_notified(job.id):
+    if database.was_notified(job.id) or database.delivery_was_claimed(job.id):
         return {
             "passed": False,
             "duplicate": True,
             "job_id": job.id,
-            "reason": "A vaga já foi enviada ao Telegram.",
+            "reason": "A vaga já foi reservada para envio ao Telegram.",
         }
 
     if is_excluded_seniority_title(job.title):
@@ -89,7 +89,10 @@ def process_alert(
             "passed": False,
             "rejected": True,
             "job": job.model_dump(mode="json"),
-            "reason": "Vaga descartada: título de especialista, gestão ou liderança técnica.",
+            "reason": (
+                "Vaga descartada: senioridade acima de Pleno ou título de gestão/"
+                "liderança técnica."
+            ),
         }
 
     if is_mobile_focused_job(job.title, job.description):
@@ -131,6 +134,13 @@ def process_alert(
 
     tailored = asyncio.run(tailor_resume(job, match, resume))
     pdf_path = render_pdf(resume, tailored, output_dir, job.company)
+    if not database.claim_delivery(job.id):
+        return {
+            "passed": False,
+            "duplicate": True,
+            "job_id": job.id,
+            "reason": "A vaga já foi reservada para envio ao Telegram.",
+        }
     result.update(
         {
             "tailored_resume": tailored.model_dump(),

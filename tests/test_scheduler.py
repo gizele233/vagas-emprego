@@ -62,7 +62,7 @@ def test_dispatch_posts_candidate_jobs_to_n8n_webhook(
     assert result.sent == 1
     assert result.failed == 0
     assert database.has_job(job.id)
-    assert database.webhook_was_sent_recently(job.id)
+    assert database.webhook_was_sent(job.id)
     assert observed[0].method == "POST"
     assert str(observed[0].url) == (
         "http://127.0.0.1:5680/webhook/normalized-job-relay"
@@ -122,6 +122,45 @@ def test_retry_skips_jobs_already_accepted_by_n8n(
     assert second_result.sent == 1
     assert len(retried_jobs) == 1
     assert retried_jobs[0] == failed.model_dump_json()
+
+
+def test_accepted_job_is_not_resent_after_24_hours(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+):
+    database = JobDatabase(tmp_path / "jobs.db")
+    accepted = make_job("accepted-more-than-a-day-ago")
+    database.save_job(accepted)
+    database.mark_webhook_sent(accepted.id)
+    with database._connect() as connection:
+        connection.execute(
+            "UPDATE jobs SET webhook_sent_at=datetime('now', '-25 hours') WHERE id=?",
+            (accepted.id,),
+        )
+
+    async def collect(_config):
+        return [accepted], []
+
+    observed: list[httpx.Request] = []
+
+    def handle_request(request: httpx.Request) -> httpx.Response:
+        observed.append(request)
+        return httpx.Response(200, request=request)
+
+    monkeypatch.setattr("collector.scheduler.collect_all_with_errors", collect)
+    result = asyncio.run(
+        dispatch_serpapi_jobs(
+            {"search_keywords": ["frontend"], "work_model": ["Remoto"]},
+            database,
+            "http://127.0.0.1:5680/webhook/normalized-job-relay",
+            TOKEN,
+            75,
+            transport=httpx.MockTransport(handle_request),
+        )
+    )
+
+    assert result.candidates == 0
+    assert result.sent == 0
+    assert observed == []
 
 
 def test_dispatch_skips_rejected_and_already_notified_jobs(

@@ -17,10 +17,12 @@ uma mensagem e PDF para o n8n enviar ao Telegram. A candidatura continua
    depois chama `/delivery-status` para registrar a entrega no SQLite.
 
 Falhas explícitas no POST ao n8n são tentadas novamente após cinco minutos.
-Após uma resposta HTTP 2xx, a vaga fica protegida contra reenvio por 24 horas
-para evitar duplicatas enquanto o workflow assíncrono ainda está processando.
-Esse aceite confirma que o n8n recebeu o evento, não que a entrega ao Telegram
-foi concluída; monitore também as execuções do workflow no n8n.
+Após uma resposta HTTP 2xx, a vaga não é enviada automaticamente ao n8n outra
+vez. Antes de retornar o PDF, o Python também reserva a entrega pelo ID da vaga;
+reprocessamentos desse mesmo ID não geram um segundo envio ao Telegram, mesmo
+que o callback final falhe. Isso prioriza evitar duplicatas: se uma execução
+falhar depois da reserva e antes de entregar o PDF, confira a execução no n8n
+antes de fazer qualquer recuperação manual.
 
 O projeto não acessa páginas autenticadas nem contorna login, CAPTCHA ou
 proteções anti-bot. A busca automática usa somente SerpApi. O mesmo Webhook
@@ -54,11 +56,11 @@ uma exigência que não esteja presente no payload.
 
 ### Cargos excluídos
 
-Vagas cujo **título** indique Especialista/Specialist, Gestor/Gerente/Manager
-ou Tech Lead/Líder Técnico são descartadas antes do matcher, tanto na busca
-SerpApi quanto no webhook. A verificação é feita no título, não na descrição:
-uma vaga de Desenvolvedor Frontend não é eliminada só porque menciona tech
-leads ou gestores entre as pessoas com quem irá colaborar.
+Vagas cujo **título** indique senioridade Sênior/Senior/Sr., Especialista/
+Specialist, Gestor/Gerente/Manager ou Tech Lead/Líder Técnico são descartadas
+antes do matcher, tanto na busca SerpApi quanto no webhook. A verificação é
+feita no título, não na descrição: uma vaga de Desenvolvedor Frontend não é
+eliminada só porque menciona pessoas sêniores ou gestores com quem irá colaborar.
 
 ```mermaid
 flowchart LR
@@ -340,8 +342,8 @@ descobertas pelo buscador, a origem é `SerpApi`. Em todos os casos `title` e
   são limitadas a 59 pontos.
 - Vagas de desenvolvimento de apps mobile/nativos são excluídas; frontend Web
   responsivo ou mobile-first permanece elegível.
-- Títulos com Especialista/Specialist, Gestor/Gerente/Manager ou Tech Lead/
-  Líder Técnico são excluídos antes da pontuação.
+- Títulos Sênior/Senior/Sr., Especialista/Specialist, Gestor/Gerente/Manager
+  ou Tech Lead/Líder Técnico são excluídos antes da pontuação.
 - O headline é alinhado à vaga, mas cargos anteriores, empresas, datas e
   competências não são inventados.
 - Com OpenAI configurado, competências e bullets existentes são ordenados por

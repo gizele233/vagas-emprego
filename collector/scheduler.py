@@ -44,7 +44,7 @@ def _pending_candidates(
 ) -> list[JobPosting]:
     candidates: list[JobPosting] = []
     for job in jobs:
-        if database.was_notified(job.id) or database.webhook_was_sent_recently(job.id):
+        if database.was_notified(job.id) or database.webhook_was_sent(job.id):
             continue
         match = database.get_match(job.id)
         if match is not None and match.score < minimum_score:

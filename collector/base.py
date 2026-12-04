@@ -156,6 +156,7 @@ def is_within_recent_days(
 def is_excluded_seniority_title(title: str) -> bool:
     normalized = normalize_text(title)
     excluded_patterns = (
+        r"\b(?:senior|sr\.?)\b",
         r"\b(?:especialista|specialist)\b",
         r"\b(?:gestor|gestora|gerente|manager)\b",
         r"\b(?:tech\s*lead|technical\s+lead|team\s+lead)\b",

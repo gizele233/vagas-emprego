@@ -38,6 +38,7 @@ class JobDatabase:
                     match_reason TEXT,
                     message_sent_at TEXT,
                     webhook_sent_at TEXT,
+                    delivery_claimed_at TEXT,
                     notified_at TEXT
                 );
                 CREATE INDEX IF NOT EXISTS idx_jobs_pending
@@ -55,6 +56,17 @@ class JobDatabase:
                 connection.execute("ALTER TABLE jobs ADD COLUMN message_sent_at TEXT")
             if "webhook_sent_at" not in columns:
                 connection.execute("ALTER TABLE jobs ADD COLUMN webhook_sent_at TEXT")
+            if "delivery_claimed_at" not in columns:
+                connection.execute(
+                    "ALTER TABLE jobs ADD COLUMN delivery_claimed_at TEXT"
+                )
+                connection.execute(
+                    """
+                    UPDATE jobs
+                    SET delivery_claimed_at=COALESCE(notified_at, webhook_sent_at)
+                    WHERE notified_at IS NOT NULL OR webhook_sent_at IS NOT NULL
+                    """
+                )
 
     def save_job(self, job: JobPosting) -> bool:
         with self._connect() as connection:
@@ -170,6 +182,24 @@ class JobDatabase:
             ).fetchone()
         return bool(row and row["notified_at"])
 
+    def delivery_was_claimed(self, job_id: str) -> bool:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT delivery_claimed_at FROM jobs WHERE id=?", (job_id,)
+            ).fetchone()
+        return bool(row and row["delivery_claimed_at"])
+
+    def claim_delivery(self, job_id: str) -> bool:
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE jobs SET delivery_claimed_at=CURRENT_TIMESTAMP
+                WHERE id=? AND delivery_claimed_at IS NULL AND notified_at IS NULL
+                """,
+                (job_id,),
+            )
+        return cursor.rowcount == 1
+
     def has_job(self, job_id: str) -> bool:
         with self._connect() as connection:
             row = connection.execute(
@@ -191,13 +221,12 @@ class JobDatabase:
                 (job_id,),
             )
 
-    def webhook_was_sent_recently(self, job_id: str) -> bool:
+    def webhook_was_sent(self, job_id: str) -> bool:
         with self._connect() as connection:
             row = connection.execute(
                 """
                 SELECT webhook_sent_at
-                FROM jobs
-                WHERE id=? AND webhook_sent_at > datetime('now', '-24 hours')
+                FROM jobs WHERE id=? AND webhook_sent_at IS NOT NULL
                 """,
                 (job_id,),
             ).fetchone()

@@ -189,6 +189,9 @@ def test_search_filter_excludes_specialist_manager_and_tech_lead_titles(title):
     [
         ("Especialista Frontend", True),
         ("Engineering Manager", True),
+        ("Senior Frontend Developer", True),
+        ("Desenvolvedor Frontend Sênior", True),
+        ("Sr. Frontend Engineer", True),
         ("Tech Lead Frontend", True),
         ("Frontend Lead", True),
         ("Desenvolvedor Frontend Pleno", False),

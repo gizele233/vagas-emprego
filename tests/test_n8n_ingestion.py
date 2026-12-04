@@ -103,6 +103,19 @@ def test_process_job_returns_pdf_for_qualified_job(api):
     assert result["pdf_base64"]
 
 
+def test_reprocessing_claimed_job_does_not_return_another_pdf(api):
+    api_url, database = api
+    _, first_result = request(api_url, "/process-job", valid_job())
+    job_id = first_result["job"]["id"]
+
+    status, repeated_result = request(api_url, "/process-job", valid_job())
+
+    assert status == 200
+    assert database.delivery_was_claimed(job_id)
+    assert repeated_result["duplicate"] is True
+    assert "pdf_base64" not in repeated_result
+
+
 def test_process_job_accepts_serpapi_and_preserves_search_id(api):
     api_url, database = api
     job = {
@@ -206,6 +219,9 @@ def test_process_job_rejects_vacancy_older_than_two_weeks_before_matching(
     [
         "Especialista Frontend",
         "Engineering Manager",
+        "Senior Frontend Developer",
+        "Desenvolvedor Frontend Sênior",
+        "Sr. Frontend Engineer",
         "Tech Lead Frontend",
     ],
 )
@@ -224,7 +240,8 @@ def test_process_job_rejects_excluded_titles_before_matching(api, monkeypatch, t
     assert result["passed"] is False
     assert result["rejected"] is True
     assert result["reason"] == (
-        "Vaga descartada: título de especialista, gestão ou liderança técnica."
+        "Vaga descartada: senioridade acima de Pleno ou título de gestão/"
+        "liderança técnica."
     )
     assert "match" not in result
     assert not database.has_job(result["job"]["id"])
