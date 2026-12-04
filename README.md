@@ -33,6 +33,11 @@ Angular, Vue ou PHP sem mencionar React recebem nota máxima de 59 e não seguem
 para o Telegram. Vagas que incluam React junto com essas tecnologias continuam
 elegíveis; o filtro não exige exclusividade de React.
 
+Vagas com data de publicação conhecida acima de 14 dias são excluídas antes
+da pontuação, tanto na busca automática quanto no webhook. Vagas sem data ou
+com uma data em formato não reconhecido são mantidas para evitar descartar
+oportunidades recentes quando a fonte omite a informação.
+
 Vagas focadas em desenvolvimento de aplicativos mobile/nativos (Android, iOS,
 React Native, Flutter e equivalentes) são descartadas antes do matcher. Vagas
 Web continuam elegíveis quando apenas mencionam layout responsivo, mobile web,
@@ -279,8 +284,10 @@ Senioridade buscada: Pleno
 Link para inscrição
 ```
 
-Contrato é exibido como CLT ou PJ somente quando a fonte informa isso
-explicitamente; valores como `Full-time` não são convertidos em CLT/PJ.
+Contrato é exibido como CLT ou PJ quando o tipo está explícito no campo da vaga
+ou no trecho da descrição que informa regime/modalidade de contratação. Valores
+como `Full-time` não são convertidos em CLT/PJ; sem indicação explícita aparece
+`Não informado`.
 Senioridade é lida primeiro do título e, se ausente, da descrição. Quando a
 fonte não trouxer esse dado, aparece `Não informado`.
 

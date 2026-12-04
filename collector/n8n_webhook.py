@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, HttpUrl, ValidationError
 from collector.base import (
     is_excluded_seniority_title,
     is_mobile_focused_job,
+    is_within_recent_days,
     requires_english,
     stable_job_id,
     work_model,
@@ -97,6 +98,14 @@ def process_alert(
             "rejected": True,
             "job": job.model_dump(mode="json"),
             "reason": "Vaga descartada: foco em desenvolvimento mobile.",
+        }
+
+    if not is_within_recent_days(job.posted_at):
+        return {
+            "passed": False,
+            "rejected": True,
+            "job": job.model_dump(mode="json"),
+            "reason": "Vaga descartada: publicada há mais de 14 dias.",
         }
 
     if requires_english(f"{job.title}\n{job.description}"):

@@ -67,6 +67,36 @@ def test_contract_label_only_reports_explicit_clt_or_pj():
     assert _contract_label("") == "Não informado"
 
 
+def test_contract_label_detects_clt_or_pj_from_description():
+    assert _contract_label(
+        "Full-time",
+        "Modelo de contratação: CLT.",
+    ) == "CLT"
+    assert _contract_label(
+        "",
+        "Regime de contratação PJ (Pessoa Jurídica).",
+    ) == "PJ"
+    assert _contract_label(
+        "",
+        "Contratação CLT ou PJ.",
+    ) == "CLT / PJ"
+    assert _contract_label(
+        "",
+        "Atendimento a clientes PJ e empresas.",
+    ) == "Não informado"
+
+
+def test_message_detects_contract_type_from_vacancy_description():
+    job = make_job(
+        employment_type="Full-time",
+        description="Desenvolvimento com React. Regime de contratação: PJ.",
+    )
+
+    message = format_message(job, make_match(), make_tailored_resume())
+
+    assert "Contrato: PJ" in message
+
+
 def test_seniority_uses_title_before_other_description_mentions():
     assert _seniority_label(
         "Frontend Pleno",

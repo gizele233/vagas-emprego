@@ -4,6 +4,7 @@ import logging
 import re
 import unicodedata
 from collections.abc import Awaitable, Callable
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -11,6 +12,7 @@ import httpx
 from models import JobPosting
 
 logger = logging.getLogger(__name__)
+MAX_JOB_AGE_DAYS = 14
 KEYWORDS = [
     "desenvolvedor frontend",
     "frontend developer",
@@ -38,6 +40,117 @@ IGNORED_KEYWORD_TERMS = {
 def normalize_text(value: str) -> str:
     decomposed = unicodedata.normalize("NFKD", value.casefold())
     return "".join(char for char in decomposed if not unicodedata.combining(char))
+
+
+def is_within_recent_days(
+    posted_at: str | None,
+    max_age_days: int = MAX_JOB_AGE_DAYS,
+    now: datetime | None = None,
+) -> bool:
+    if max_age_days < 0:
+        raise ValueError("max_age_days cannot be negative.")
+    if not posted_at or not posted_at.strip():
+        return True
+
+    current_time = now or datetime.now(timezone.utc)
+    if current_time.tzinfo is None:
+        current_time = current_time.replace(tzinfo=timezone.utc)
+    current_time = current_time.astimezone(timezone.utc)
+    normalized = normalize_text(posted_at.strip())
+    recent_labels = (
+        "today",
+        "just posted",
+        "recently posted",
+        "agora",
+        "agora mesmo",
+        "hoje",
+        "ontem",
+        "yesterday",
+    )
+    if normalized in recent_labels:
+        return True
+
+    raw_posted_at = posted_at.strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_posted_at):
+        try:
+            published_date = date.fromisoformat(raw_posted_at)
+        except ValueError:
+            return True
+        age_days = (current_time.date() - published_date).days
+        return 0 <= age_days <= max_age_days
+
+    relative_pattern = re.compile(
+        r"\b(?:(?:ha)\s*)?(?P<amount>\d+|um|uma|one)(?P<plus>\+)?\s*"
+        r"(?P<unit>minute|minutes|minuto|minutos|hour|hours|hora|horas|"
+        r"day|days|dia|dias|week|weeks|semana|semanas|month|months|mes|meses|"
+        r"year|years|ano|anos)\b"
+        r"(?:\s+ago|\s+atras)?\b"
+    )
+    relative_match = relative_pattern.search(normalized)
+    if relative_match:
+        amounts = {"um": 1, "uma": 1, "one": 1}
+        amount_text = relative_match.group("amount")
+        amount = int(amount_text) if amount_text.isdigit() else amounts[amount_text]
+        unit = relative_match.group("unit")
+        unit_days = {
+            "minute": 1 / 1440,
+            "minutes": 1 / 1440,
+            "minuto": 1 / 1440,
+            "minutos": 1 / 1440,
+            "hour": 1 / 24,
+            "hours": 1 / 24,
+            "hora": 1 / 24,
+            "horas": 1 / 24,
+            "day": 1,
+            "days": 1,
+            "dia": 1,
+            "dias": 1,
+            "week": 7,
+            "weeks": 7,
+            "semana": 7,
+            "semanas": 7,
+            "month": 30,
+            "months": 30,
+            "mes": 30,
+            "meses": 30,
+            "year": 365,
+            "years": 365,
+            "ano": 365,
+            "anos": 365,
+        }
+        age_days = amount * unit_days[unit]
+        preceding_text = normalized[: relative_match.start()]
+        if re.search(r"\b(?:mais de|more than|over|older than)\s*$", preceding_text):
+            return age_days < max_age_days
+        if relative_match.group("plus"):
+            return age_days < max_age_days
+        return age_days <= max_age_days
+
+    try:
+        published = datetime.fromisoformat(raw_posted_at.replace("Z", "+00:00"))
+    except ValueError:
+        try:
+            published_date = date.fromisoformat(raw_posted_at)
+        except ValueError:
+            for date_format in ("%d/%m/%Y", "%Y/%m/%d"):
+                try:
+                    published_date = datetime.strptime(
+                        raw_posted_at, date_format
+                    ).date()
+                    break
+                except ValueError:
+                    continue
+            else:
+                return True
+        age_days = (current_time.date() - published_date).days
+        return 0 <= age_days <= max_age_days
+    except OverflowError:
+        return True
+
+    if published.tzinfo is None:
+        published = published.replace(tzinfo=timezone.utc)
+    age = current_time - published.astimezone(timezone.utc)
+    return timedelta(0) <= age <= timedelta(days=max_age_days)
 
 
 def is_excluded_seniority_title(title: str) -> bool:

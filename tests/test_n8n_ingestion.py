@@ -180,6 +180,27 @@ def test_process_job_rejects_mandatory_english_before_matching(api, monkeypatch)
     assert not database.has_job(result["job"]["id"])
 
 
+def test_process_job_rejects_vacancy_older_than_two_weeks_before_matching(
+    api, monkeypatch
+):
+    api_url, database = api
+
+    async def scoring_must_not_run(*args):
+        raise AssertionError("Expired job should not be scored.")
+
+    monkeypatch.setattr("collector.n8n_webhook.score_job", scoring_must_not_run)
+    job = {**valid_job(), "posted_at": "3 weeks ago"}
+
+    status, result = request(api_url, "/process-job", job)
+
+    assert status == 200
+    assert result["passed"] is False
+    assert result["rejected"] is True
+    assert result["reason"] == "Vaga descartada: publicada há mais de 14 dias."
+    assert "match" not in result
+    assert not database.has_job(result["job"]["id"])
+
+
 @pytest.mark.parametrize(
     "title",
     [

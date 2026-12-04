@@ -10,13 +10,30 @@ def _normalize_text(value: str) -> str:
     return "".join(char for char in decomposed if not unicodedata.combining(char))
 
 
-def _contract_label(employment_type: str) -> str:
-    normalized = _normalize_text(employment_type)
+def _contract_label(employment_type: str, description: str = "") -> str:
+    normalized_type = _normalize_text(employment_type)
     contract_types = []
-    if re.search(r"\bclt\b", normalized):
+    if re.search(r"\bclt\b", normalized_type):
         contract_types.append("CLT")
-    if re.search(r"\b(?:pj|pessoa juridica)\b", normalized):
+    if re.search(r"\b(?:pj|pessoa juridica)\b", normalized_type):
         contract_types.append("PJ")
+
+    normalized_description = _normalize_text(description)
+    clauses = re.split(r"[\n.!?;,]+", normalized_description)
+    contract_context = re.compile(
+        r"\b(?:contratacao|contrato|regime|modalidade|modelo|tipo de contrato)\b"
+    )
+    explicit_options = re.compile(
+        r"\bclt\s*(?:/|ou|e|or)\s*(?:pj|pessoa juridica)\b"
+        r"|\b(?:pj|pessoa juridica)\s*(?:/|ou|e|or)\s*clt\b"
+    )
+    for clause in clauses:
+        if not (contract_context.search(clause) or explicit_options.search(clause)):
+            continue
+        if re.search(r"\bclt\b", clause) and "CLT" not in contract_types:
+            contract_types.append("CLT")
+        if re.search(r"\b(?:pj|pessoa juridica)\b", clause) and "PJ" not in contract_types:
+            contract_types.append("PJ")
     return " / ".join(contract_types) if contract_types else "Não informado"
 
 
@@ -47,7 +64,8 @@ def format_message(
         f"<b>Vaga: {html.escape(job.title)}</b>\n"
         f"Empresa: {html.escape(job.company)}\n"
         f"Aderência: <b>{match.score}/100</b>\n"
-        f"Contrato: {html.escape(_contract_label(job.employment_type))}\n"
+        f"Contrato: "
+        f"{html.escape(_contract_label(job.employment_type, job.description))}\n"
         f"Senioridade buscada: "
         f"{html.escape(_seniority_label(job.title, job.description))}\n"
         f"<a href=\"{html.escape(str(job.url), quote=True)}\">Link para inscrição</a>"

@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timezone
 
 import pytest
 
@@ -6,6 +7,7 @@ from collector.base import (
     is_excluded_seniority_title,
     is_mobile_focused_job,
     is_php_focused_job,
+    is_within_recent_days,
     requires_english,
 )
 from collector.runner import collect_all, filter_search_jobs
@@ -71,6 +73,31 @@ def test_search_filter_matches_job_title_variants():
     )
 
     assert results == [job]
+
+
+def test_search_filter_excludes_jobs_older_than_two_weeks_and_keeps_unknown_dates():
+    old_job = make_job(
+        "old-job",
+        "Frontend Developer",
+        "Remoto",
+        "React, TypeScript.",
+    ).model_copy(update={"posted_at": "3 weeks ago"})
+    undated_job = make_job(
+        "undated-job",
+        "Frontend Developer",
+        "Remoto",
+        "React, TypeScript.",
+    )
+
+    results = filter_search_jobs(
+        [old_job, undated_job],
+        {
+            "search_keywords": ["frontend developer"],
+            "work_model": ["Remoto"],
+        },
+    )
+
+    assert results == [undated_job]
 
 
 def test_search_filter_keeps_php_job_for_matcher_framework_scoring():
@@ -226,6 +253,28 @@ def test_mobile_focused_job_detection(title, description, expected):
 )
 def test_php_focused_job_detection(title, description, expected):
     assert is_php_focused_job(title, description) is expected
+
+
+@pytest.mark.parametrize(
+    ("posted_at", "expected"),
+    [
+        ("2 days ago", True),
+        ("2 weeks ago", True),
+        ("3 weeks ago", False),
+        ("há 14 dias", True),
+        ("há 15 dias", False),
+        ("há mais de 2 semanas", False),
+        ("2026-11-19", True),
+        ("2026-11-18", False),
+        ("unknown publication date", True),
+        ("2026-13-40", True),
+        (None, True),
+    ],
+)
+def test_recent_job_date_filter(posted_at, expected):
+    now = datetime(2026, 12, 3, 12, tzinfo=timezone.utc)
+
+    assert is_within_recent_days(posted_at, now=now) is expected
 
 
 @pytest.mark.parametrize(

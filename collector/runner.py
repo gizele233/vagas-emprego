@@ -9,6 +9,7 @@ from collector.base import (
     collect_independently_with_errors,
     is_excluded_seniority_title,
     is_mobile_focused_job,
+    is_within_recent_days,
     matches_keywords,
     normalize_text,
     requires_english,
@@ -74,6 +75,8 @@ def filter_search_jobs(
         if is_excluded_seniority_title(job.title):
             continue
         if is_mobile_focused_job(job.title, job.description):
+            continue
+        if not is_within_recent_days(job.posted_at):
             continue
         text = f"{job.title} {job.description}"
         if not matches_keywords(text, keywords):
