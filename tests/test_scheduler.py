@@ -1,14 +1,13 @@
 import asyncio
-from datetime import datetime
-from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
 
 from collector.scheduler import (
-    SEARCH_TIMEZONE,
-    _next_daily_run,
-    dispatch_serpapi_jobs,
+    DEFAULT_FREQUENT_INTERVAL_MINUTES,
+    DEFAULT_JOBSPY_INTERVAL_MINUTES,
+    JobCollectionScheduler,
+    dispatch_jobs,
     validate_webhook_url,
 )
 from models import JobPosting, MatchResult
@@ -21,9 +20,9 @@ TOKEN = "scheduler-test-token-1234567890"
 def make_job(job_id: str, title: str = "Frontend Developer") -> JobPosting:
     return JobPosting(
         id=job_id,
-        source="SerpApi",
+        source="GitHub",
         title=title,
-        company="Empresa",
+        company=f"Empresa {job_id}",
         url=f"https://example.com/{job_id}",
         description="React, TypeScript, vaga remota.",
         location="Brasil",
@@ -38,7 +37,7 @@ def test_dispatch_posts_candidate_jobs_to_n8n_webhook(
     job = make_job("job-to-n8n")
     observed: list[httpx.Request] = []
 
-    async def collect(_config):
+    async def collect(_config, _source_group):
         return [job], []
 
     def handle_request(request: httpx.Request) -> httpx.Response:
@@ -47,7 +46,7 @@ def test_dispatch_posts_candidate_jobs_to_n8n_webhook(
 
     monkeypatch.setattr("collector.scheduler.collect_all_with_errors", collect)
     result = asyncio.run(
-        dispatch_serpapi_jobs(
+        dispatch_jobs(
             {"search_keywords": ["frontend"], "work_model": ["Remoto"]},
             database,
             "http://127.0.0.1:5680/webhook/normalized-job-relay",
@@ -79,7 +78,7 @@ def test_retry_skips_jobs_already_accepted_by_n8n(
     failed = make_job("failed-to-reach-n8n")
     jobs = [accepted, failed]
 
-    async def collect(_config):
+    async def collect(_config, _source_group):
         return jobs, []
 
     def handle_first_attempt(request: httpx.Request) -> httpx.Response:
@@ -89,7 +88,7 @@ def test_retry_skips_jobs_already_accepted_by_n8n(
 
     monkeypatch.setattr("collector.scheduler.collect_all_with_errors", collect)
     first_result = asyncio.run(
-        dispatch_serpapi_jobs(
+        dispatch_jobs(
             {"search_keywords": ["frontend"], "work_model": ["Remoto"]},
             database,
             "http://127.0.0.1:5680/webhook/normalized-job-relay",
@@ -108,7 +107,7 @@ def test_retry_skips_jobs_already_accepted_by_n8n(
         return httpx.Response(200, request=request)
 
     second_result = asyncio.run(
-        dispatch_serpapi_jobs(
+        dispatch_jobs(
             {"search_keywords": ["frontend"], "work_model": ["Remoto"]},
             database,
             "http://127.0.0.1:5680/webhook/normalized-job-relay",
@@ -137,7 +136,7 @@ def test_accepted_job_is_not_resent_after_24_hours(
             (accepted.id,),
         )
 
-    async def collect(_config):
+    async def collect(_config, _source_group):
         return [accepted], []
 
     observed: list[httpx.Request] = []
@@ -148,7 +147,7 @@ def test_accepted_job_is_not_resent_after_24_hours(
 
     monkeypatch.setattr("collector.scheduler.collect_all_with_errors", collect)
     result = asyncio.run(
-        dispatch_serpapi_jobs(
+        dispatch_jobs(
             {"search_keywords": ["frontend"], "work_model": ["Remoto"]},
             database,
             "http://127.0.0.1:5680/webhook/normalized-job-relay",
@@ -184,7 +183,7 @@ def test_dispatch_skips_rejected_and_already_notified_jobs(
     new_job = make_job("new-job")
     observed: list[httpx.Request] = []
 
-    async def collect(_config):
+    async def collect(_config, _source_group):
         return [rejected, notified, new_job], []
 
     def handle_request(request: httpx.Request) -> httpx.Response:
@@ -193,7 +192,7 @@ def test_dispatch_skips_rejected_and_already_notified_jobs(
 
     monkeypatch.setattr("collector.scheduler.collect_all_with_errors", collect)
     result = asyncio.run(
-        dispatch_serpapi_jobs(
+        dispatch_jobs(
             {"search_keywords": ["frontend"], "work_model": ["Remoto"]},
             database,
             "http://127.0.0.1:5680/webhook/normalized-job-relay",
@@ -215,7 +214,7 @@ def test_dispatch_reports_webhook_rejection(
     database = JobDatabase(tmp_path / "jobs.db")
     job = make_job("webhook-rejected")
 
-    async def collect(_config):
+    async def collect(_config, _source_group):
         return [job], []
 
     def handle_request(request: httpx.Request) -> httpx.Response:
@@ -223,7 +222,7 @@ def test_dispatch_reports_webhook_rejection(
 
     monkeypatch.setattr("collector.scheduler.collect_all_with_errors", collect)
     result = asyncio.run(
-        dispatch_serpapi_jobs(
+        dispatch_jobs(
             {"search_keywords": ["frontend"], "work_model": ["Remoto"]},
             database,
             "http://127.0.0.1:5680/webhook/normalized-job-relay",
@@ -243,7 +242,7 @@ def test_dispatch_does_not_treat_redirect_as_webhook_success(
     database = JobDatabase(tmp_path / "jobs.db")
     job = make_job("webhook-redirect")
 
-    async def collect(_config):
+    async def collect(_config, _source_group):
         return [job], []
 
     def handle_request(request: httpx.Request) -> httpx.Response:
@@ -251,7 +250,7 @@ def test_dispatch_does_not_treat_redirect_as_webhook_success(
 
     monkeypatch.setattr("collector.scheduler.collect_all_with_errors", collect)
     result = asyncio.run(
-        dispatch_serpapi_jobs(
+        dispatch_jobs(
             {"search_keywords": ["frontend"], "work_model": ["Remoto"]},
             database,
             "http://127.0.0.1:5680/webhook/normalized-job-relay",
@@ -278,13 +277,46 @@ def test_webhook_url_must_be_absolute_http_without_embedded_credentials(url):
         validate_webhook_url(url)
 
 
-def test_daily_schedule_uses_sao_paulo_timezone():
-    current_time = datetime(
-        2026, 12, 3, 10, 0, tzinfo=ZoneInfo("America/Sao_Paulo")
+def test_scheduler_defaults_have_separate_source_frequencies(tmp_path):
+    scheduler = JobCollectionScheduler(
+        {},
+        JobDatabase(tmp_path / "jobs.db"),
+        "http://127.0.0.1:5680/webhook/normalized-job-relay",
+        TOKEN,
+        70,
     )
 
-    next_run = _next_daily_run(current_time)
+    assert scheduler.intervals == {
+        "frequent": DEFAULT_FREQUENT_INTERVAL_MINUTES,
+        "jobspy": DEFAULT_JOBSPY_INTERVAL_MINUTES,
+    }
 
-    assert next_run == datetime(
-        2026, 12, 4, 9, 0, tzinfo=SEARCH_TIMEZONE
+
+def test_daily_ats_validation_replaces_runtime_slug_lists(tmp_path, monkeypatch):
+    ats_config_path = tmp_path / "ats_companies.json"
+    ats_config_path.write_text("{}", encoding="utf-8")
+    scheduler = JobCollectionScheduler(
+        {},
+        JobDatabase(tmp_path / "jobs.db"),
+        "http://127.0.0.1:5680/webhook/normalized-job-relay",
+        TOKEN,
+        70,
+        ats_config_path=ats_config_path,
     )
+    updated = {"gupy": ["valid-slug"], "greenhouse": [], "lever": [], "ashby": []}
+    observed = []
+
+    def fake_validate(path, *, progress):
+        observed.append(path)
+        return updated
+
+    monkeypatch.setattr(
+        "scripts.validate_ats_slugs.validate_and_save_config", fake_validate
+    )
+
+    scheduler._validate_ats_slugs()
+
+    assert scheduler.ats_validation_interval_hours == 24
+    assert observed == [ats_config_path]
+    assert scheduler.config["ats"] == updated
+    assert len(scheduler.threads) == 3

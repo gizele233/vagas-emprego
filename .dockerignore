@@ -10,3 +10,4 @@ output
 .git
 base_resume.json
 config/companies.json
+config/ats_companies.json

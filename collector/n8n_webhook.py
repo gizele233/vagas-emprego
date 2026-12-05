@@ -7,7 +7,7 @@ import json
 import logging
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Literal
+from typing import Any
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, ValidationError
@@ -15,13 +15,13 @@ from pydantic import BaseModel, ConfigDict, Field, HttpUrl, ValidationError
 from collector.base import (
     is_excluded_seniority_title,
     is_mobile_focused_job,
-    is_within_recent_days,
+    is_within_recent_hours,
     requires_english,
     stable_job_id,
     work_model,
 )
 from matcher.scorer import score_job
-from models import JobPosting
+from models import JobPosting, JobSource
 from notifier.telegram import format_message
 from renderer.service import render_pdf
 from storage.database import JobDatabase
@@ -34,7 +34,7 @@ MAX_BODY_SIZE = 1_000_000
 class AlertJob(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="ignore")
 
-    source: Literal["SerpApi", "LinkedIn", "Indeed"]
+    source: JobSource
     id: str | None = Field(default=None, min_length=1, max_length=128)
     title: str = Field(min_length=1)
     company: str = "Empresa não informada"
@@ -76,7 +76,11 @@ def process_alert(
         posted_at=alert.posted_at,
     )
 
-    if database.was_notified(job.id) or database.delivery_was_claimed(job.id):
+    if (
+        database.was_notified(job.id)
+        or database.delivery_was_claimed(job.id)
+        or database.has_duplicate_identity(job)
+    ):
         return {
             "passed": False,
             "duplicate": True,
@@ -103,12 +107,12 @@ def process_alert(
             "reason": "Vaga descartada: foco em desenvolvimento mobile.",
         }
 
-    if not is_within_recent_days(job.posted_at):
+    if not is_within_recent_hours(job.posted_at, max_age_hours=24):
         return {
             "passed": False,
             "rejected": True,
             "job": job.model_dump(mode="json"),
-            "reason": "Vaga descartada: publicada há mais de 14 dias.",
+            "reason": "Vaga descartada: publicada há mais de 24 horas.",
         }
 
     if requires_english(f"{job.title}\n{job.description}"):
@@ -119,7 +123,14 @@ def process_alert(
             "reason": "Vaga descartada: exige inglês.",
         }
 
-    database.save_job(job)
+    saved = database.save_job(job)
+    if not saved and not database.has_job(job.id):
+        return {
+            "passed": False,
+            "duplicate": True,
+            "job_id": job.id,
+            "reason": "A vaga já foi registrada por outra fonte.",
+        }
     match = database.get_match(job.id)
     if match is None:
         match = asyncio.run(score_job(job, resume))

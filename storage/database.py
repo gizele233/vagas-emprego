@@ -1,6 +1,9 @@
 import sqlite3
+import hashlib
 from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from collector.base import normalize_text
 from models import JobPosting, MatchResult
 
 
@@ -47,6 +50,10 @@ class JobDatabase:
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS job_aliases (
+                    alias_key TEXT PRIMARY KEY,
+                    job_id TEXT NOT NULL REFERENCES jobs(id)
+                );
                 """
             )
             columns = {
@@ -67,9 +74,81 @@ class JobDatabase:
                     WHERE notified_at IS NOT NULL OR webhook_sent_at IS NOT NULL
                     """
                 )
+            if connection.execute("SELECT 1 FROM job_aliases LIMIT 1").fetchone() is None:
+                rows = connection.execute(
+                    "SELECT id, company, title, url FROM jobs"
+                ).fetchall()
+                for row in rows:
+                    for alias in self._aliases(
+                        row["company"], row["title"], row["url"]
+                    ):
+                        connection.execute(
+                            "INSERT OR IGNORE INTO job_aliases(alias_key, job_id) VALUES (?, ?)",
+                            (alias, row["id"]),
+                        )
+
+    @staticmethod
+    def _aliases(company: str, title: str, url: str) -> set[str]:
+        normalized_company = " ".join(normalize_text(company).split())
+        normalized_title = " ".join(normalize_text(title).split())
+        aliases = set()
+        if normalized_company and normalized_title:
+            identity = f"{normalized_company}\x1f{normalized_title}"
+            identity_hash = hashlib.sha256(identity.encode()).hexdigest()
+            aliases.add(f"company-title:{identity_hash}")
+
+        parsed = urlsplit(url)
+        if parsed.scheme and parsed.netloc:
+            query = [
+                (key, value)
+                for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+                if not key.casefold().startswith("utm_")
+                and key.casefold() not in {"source", "ref", "trackingid"}
+            ]
+            normalized_url = urlunsplit(
+                (
+                    parsed.scheme.casefold(),
+                    parsed.netloc.casefold(),
+                    parsed.path.rstrip("/") or "/",
+                    urlencode(sorted(query)),
+                    "",
+                )
+            )
+            aliases.add(f"url:{normalized_url}")
+        return aliases
+
+    def has_duplicate_identity(self, job: JobPosting) -> bool:
+        aliases = self._aliases(job.company, job.title, str(job.url))
+        if not aliases:
+            return False
+        placeholders = ",".join("?" for _ in aliases)
+        with self._connect() as connection:
+            row = connection.execute(
+                f"""
+                SELECT 1 FROM job_aliases
+                WHERE alias_key IN ({placeholders}) AND job_id != ?
+                LIMIT 1
+                """,
+                (*aliases, job.id),
+            ).fetchone()
+        return row is not None
 
     def save_job(self, job: JobPosting) -> bool:
         with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            aliases = self._aliases(job.company, job.title, str(job.url))
+            placeholders = ",".join("?" for _ in aliases)
+            if aliases:
+                duplicate = connection.execute(
+                    f"""
+                    SELECT 1 FROM job_aliases
+                    WHERE alias_key IN ({placeholders}) AND job_id != ?
+                    LIMIT 1
+                    """,
+                    (*aliases, job.id),
+                ).fetchone()
+                if duplicate:
+                    return False
             cursor = connection.execute(
                 """
                 INSERT OR IGNORE INTO jobs
@@ -90,6 +169,11 @@ class JobDatabase:
                     job.posted_at,
                 ),
             )
+            for alias in aliases:
+                connection.execute(
+                    "INSERT OR IGNORE INTO job_aliases(alias_key, job_id) VALUES (?, ?)",
+                    (alias, job.id),
+                )
             return cursor.rowcount == 1
 
     def pending_jobs(self) -> list[JobPosting]:

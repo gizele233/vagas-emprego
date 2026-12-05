@@ -1,4 +1,5 @@
 .env
+config/ats_companies.json
 base_resume.json
 .venv/
 __pycache__/

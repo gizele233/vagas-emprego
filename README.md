@@ -7,13 +7,16 @@ uma mensagem e PDF para o n8n enviar ao Telegram. A candidatura continua
 
 ## Fluxo
 
-1. Uma vez por dia, o Python consulta Google Jobs via SerpApi usando os termos
-   e a localização de `config/companies.json`, e envia cada vaga candidata ao
-   Webhook Trigger do n8n.
-2. O n8n recebe a vaga e chama o Python em `/process-job`.
-3. Python valida e pontua a vaga; somente se atingir `MIN_MATCH_SCORE`, adapta
+1. A cada 20 minutos, o Python consulta GitHub Issues e os quadros ATS
+  configurados; JobSpy consulta Indeed e LinkedIn a cada 120 minutos.
+2. Os coletores independentes normalizam as vagas e mantêm apenas publicações
+  das últimas 24 horas, com tolerância curta para diferenças de relógio.
+3. Vagas são deduplicadas no SQLite por URL e por empresa+título normalizados
+  antes de serem enviadas ao Webhook Trigger do n8n.
+4. O n8n recebe a vaga e chama o Python em `/process-job`.
+5. Python valida e pontua a vaga; somente se atingir `MIN_MATCH_SCORE`, adapta
    o currículo e devolve mensagem e PDF em Base64.
-4. O n8n envia o PDF com a mensagem como legenda em um único envio ao Telegram;
+6. O n8n envia o PDF com a mensagem como legenda em um único envio ao Telegram;
    depois chama `/delivery-status` para registrar a entrega no SQLite.
 
 Falhas explícitas no POST ao n8n são tentadas novamente após cinco minutos.
@@ -24,9 +27,10 @@ que o callback final falhe. Isso prioriza evitar duplicatas: se uma execução
 falhar depois da reserva e antes de entregar o PDF, confira a execução no n8n
 antes de fazer qualquer recuperação manual.
 
-O projeto não acessa páginas autenticadas nem contorna login, CAPTCHA ou
-proteções anti-bot. A busca automática usa somente SerpApi. O mesmo Webhook
-Trigger pode receber vagas normalizadas de outras fontes autorizadas.
+O JobSpy usa mecanismos públicos de listagem de vagas e pode sofrer bloqueios;
+o LinkedIn recebe limite de resultados, pausas e circuit-breaker. O projeto não
+contorna login, CAPTCHA ou proteções anti-bot. O webhook continua aceitando
+vagas normalizadas de outras fontes autorizadas.
 
 ### Prioridade de frameworks frontend
 
@@ -35,10 +39,10 @@ Angular, Vue ou PHP sem mencionar React recebem nota máxima de 59 e não seguem
 para o Telegram. Vagas que incluam React junto com essas tecnologias continuam
 elegíveis; o filtro não exige exclusividade de React.
 
-Vagas com data de publicação conhecida acima de 14 dias são excluídas antes
-da pontuação, tanto na busca automática quanto no webhook. Vagas sem data ou
-com uma data em formato não reconhecido são mantidas para evitar descartar
-oportunidades recentes quando a fonte omite a informação.
+Vagas com data precisa fora da janela das últimas 24 horas são excluídas antes
+da pontuação, tanto na coleta quanto no webhook. Uma data sem horário é tratada
+como imprecisa; datas ausentes ou não reconhecidas são mantidas para evitar
+descartar oportunidades válidas quando a fonte omite a informação.
 
 Vagas focadas em desenvolvimento de aplicativos mobile/nativos (Android, iOS,
 React Native, Flutter e equivalentes) são descartadas antes do matcher. Vagas
@@ -58,13 +62,13 @@ uma exigência que não esteja presente no payload.
 
 Vagas cujo **título** indique senioridade Sênior/Senior/Sr., Especialista/
 Specialist, Gestor/Gerente/Manager ou Tech Lead/Líder Técnico são descartadas
-antes do matcher, tanto na busca SerpApi quanto no webhook. A verificação é
+antes do matcher, tanto na coleta quanto no webhook. A verificação é
 feita no título, não na descrição: uma vaga de Desenvolvedor Frontend não é
 eliminada só porque menciona pessoas sêniores ou gestores com quem irá colaborar.
 
 ```mermaid
 flowchart LR
-    S["Python: busca SerpApi"] --> W["Webhook Trigger"]
+    S["Python: coletores multi-fonte"] --> W["Webhook Trigger"]
     W --> P["Process job in Python"]
     P --> I{"Atingiu nota mínima?"}
     I -- "Não" --> X["Encerrar sem notificação"]
@@ -91,13 +95,42 @@ source .venv/bin/activate
 pip install -r requirements.txt
 cp -n .env.example .env
 cp -n base_resume.example.json base_resume.json
+cp -n config/ats_companies.example.json config/ats_companies.json
 ```
 
-Edite `base_resume.json` com seus dados reais. No `.env`, configure:
+Edite `base_resume.json` com seus dados reais. Configure os repositórios GitHub
+e as opções de busca em `config/companies.json`; adicione os slugs de quadros
+que deseja consultar em `config/ats_companies.json`. Esse arquivo local é
+ignorado pelo Git. No `.env`, configure:
+
+```json
+{
+  "gupy": ["slug"],
+  "greenhouse": [{"board_token": "slug", "company": "Nome"}],
+  "lever": [{"site": "slug", "company": "Nome"}],
+  "ashby": [{"board": "slug", "company": "Nome"}]
+}
+```
+
+Para Gupy, o validador consulta a página pública `https://{slug}.gupy.io/`.
+O coletor deriva o ID do quadro dessa página; também aceita objetos com
+`subdomain`, `company` e, opcionalmente, `job_board_id`.
+
+O worker valida os slugs ao iniciar e repete a validação a cada 24 horas. Ele
+salva no arquivo local somente slugs que responderem HTTP 200; isso também
+remove slugs em erro temporário de rede ou rate-limit, que precisarão ser
+adicionados novamente depois. Há uma pausa de 0,5 segundo entre requisições.
+Para iniciar a validação manualmente, execute `python
+scripts/validate_ats_slugs.py`; `--config caminho/arquivo.json` permite indicar
+outro arquivo.
 
 - `N8N_INGEST_TOKEN`: token aleatório forte, com pelo menos 24 caracteres.
   Guarde somente o token, sem o prefixo `Bearer`.
-- `SERPAPI_API_KEY`: sua chave da SerpApi.
+- `GITHUB_TOKEN` (opcional): token pessoal para elevar a cota da API GitHub;
+  o limite padrão autenticado costuma ser de até 5.000 requisições por hora;
+  guarde-o apenas no `.env`.
+- `ATS_COMPANIES_CONFIG`: caminho do arquivo local de slugs, por padrão
+  `config/ats_companies.json`.
 - `N8N_JOB_WEBHOOK_URL`: URL de produção do Webhook, por padrão
   `http://127.0.0.1:5680/webhook/normalized-job-relay`.
 
@@ -161,11 +194,13 @@ python main.py
 ```
 
 Mantenha os dois terminais abertos. O Python inicia a API e, se
-`SERPAPI_API_KEY` e `N8N_JOB_WEBHOOK_URL` estiverem configuradas, faz uma busca
-imediata (no máximo uma busca bem-sucedida por dia) e depois agenda as buscas
-diárias às 09:00 no fuso `America/Sao_Paulo`. A configuração atual usa cinco
-consultas por ciclo. Uma vaga só é enviada ao n8n se passar pelos filtros
-configurados.
+`N8N_JOB_WEBHOOK_URL` estiver configurada, executa imediatamente os dois grupos
+de coletores. Depois, GitHub/ATS rodam a cada 20 minutos e JobSpy a cada 120
+minutos, conforme `scheduler` em `config/companies.json`. JobSpy usa até 15
+resultados por termo; LinkedIn tem descrição detalhada desativada, pausa de
+15–30 segundos entre termos e cooldown de seis horas após bloqueio. Uma vaga só
+é enviada ao n8n se passar pelos filtros e pela deduplicação. A validação ATS
+também roda ao iniciar e depois a cada 24 horas.
 
 Confira `GET http://127.0.0.1:8765/health` e a página **Executions** do n8n.
 Uma resposta 2xx do Webhook confirma que ele recebeu o evento, não que o nó
@@ -174,7 +209,7 @@ legenda e do PDF.
 
 ### 4. Testar o webhook manualmente
 
-Esse teste inicia uma execução imediatamente, sem esperar a busca diária.
+Esse teste inicia uma execução imediatamente, sem fazer uma nova coleta.
 Execute no terminal do projeto; `source .env` exporta os valores apenas para
 essa sessão do terminal:
 
@@ -187,7 +222,7 @@ curl -i -X POST "$N8N_JOB_WEBHOOK_URL" \
   -H 'Content-Type: application/json' \
   -H "Authorization: $(printf '%s %s' 'Bearer' "$N8N_INGEST_TOKEN")" \
   --data '{
-    "source": "SerpApi",
+    "source": "LinkedIn",
     "title": "Desenvolvedor Frontend Pleno",
     "company": "Empresa de teste",
     "url": "https://example.com/vaga-teste-manual-001",
@@ -213,13 +248,14 @@ Na raiz do projeto:
 
 ```bash
 cp -n .env.example .env
+cp -n config/ats_companies.example.json config/ats_companies.json
 ```
 
 Edite `.env` e defina `N8N_INGEST_TOKEN` com um token aleatório forte,
-`SERPAPI_API_KEY` com a chave SerpApi e `N8N_JOB_WEBHOOK_URL` com a Production
-URL do Webhook no n8n. Mantenha seu currículo real em `base_resume.json`; o
-Compose monta esse arquivo como somente leitura. O `.env` e o currículo pessoal
-não são incluídos na imagem.
+`N8N_JOB_WEBHOOK_URL` com a Production URL do Webhook e, opcionalmente,
+`GITHUB_TOKEN`. Configure os slugs ATS em `config/ats_companies.json` e mantenha
+seu currículo real em `base_resume.json`; o Compose monta esse arquivo como
+somente leitura. O `.env` e o currículo pessoal não são incluídos na imagem.
 
 Se já existe uma instância n8n ocupando a porta 5678, pare-a após exportar o
 workflow. Depois inicie os dois serviços:
@@ -269,9 +305,10 @@ do socket manualmente.
 
 A API Python expõe `GET /health`, `POST /process-job` e
 `POST /delivery-status` na porta `N8N_INGEST_PORT` (padrão 8765). As rotas
-POST exigem `N8N_INGEST_TOKEN`. `JOB_SEARCH_CONFIG` aponta para os termos e a
-localização em `config/companies.json`. Configure `SERPAPI_API_KEY` no `.env`;
-não coloque a chave nos nós nem no JSON exportado do n8n.
+POST exigem `N8N_INGEST_TOKEN`. `JOB_SEARCH_CONFIG` define os termos, janela de
+idade, repositórios GitHub e frequência dos ciclos. `ATS_COMPANIES_CONFIG`
+aponta para os slugs de Greenhouse, Lever, Ashby e Gupy. `GITHUB_TOKEN` é
+opcional e fica somente no `.env`.
 
 ### Formato da mensagem no Telegram
 
@@ -293,15 +330,12 @@ como `Full-time` não são convertidos em CLT/PJ; sem indicação explícita apa
 Senioridade é lida primeiro do título e, se ausente, da descrição. Quando a
 fonte não trouxer esse dado, aparece `Não informado`.
 
-O serviço limita cada consulta aos resultados de uma página do Google Jobs e
-deduplica vagas antes de encaminhá-las ao matcher. O número de chamadas por
-ciclo é igual ao número de termos em `search_keywords`. A configuração ativa
-em `config/companies.json` tem cinco termos focados em Frontend e Fullstack:
-são cinco chamadas por ciclo e, com uma busca diária durante 30 dias,
-aproximadamente 150 chamadas por mês,
-sem contar novas tentativas em caso de falhas transitórias. Confira a cota e
-os limites vigentes na página oficial de
-[planos SerpApi](https://serpapi.com/pricing).
+GitHub Issues e cada quadro ATS configurado são consultados no ciclo frequente
+(20 minutos por padrão); JobSpy consulta Indeed e LinkedIn no ciclo de duas
+horas. O volume de chamadas depende do número de repositórios, quadros e termos
+configurados. Aumente a lista ou a frequência gradualmente e monitore respostas
+429; o GitHub interrompe a rodada quando seu header indica cota esgotada, e o
+LinkedIn entra em cooldown local após sinais de bloqueio.
 
 ## Formato de vaga
 
@@ -309,6 +343,7 @@ O workflow envia exatamente uma vaga JSON:
 
 ```json
 {
+  "id": "hash-estavel-da-vaga",
   "source": "LinkedIn",
   "title": "Desenvolvedora Frontend Pleno",
   "company": "Empresa Exemplo",
@@ -316,14 +351,16 @@ O workflow envia exatamente uma vaga JSON:
   "description": "Requisitos e responsabilidades...",
   "location": "Remoto",
   "work_model": "Remoto",
-  "employment_type": "CLT"
+  "employment_type": "CLT",
+  "posted_at": "2026-12-04T10:30:00Z"
 }
 ```
 
 O Webhook Trigger encaminha cada payload ao `/process-job`. Para alertas
-externos normalizados, `source` pode ser `LinkedIn` ou `Indeed`; para vagas
-descobertas pelo buscador, a origem é `SerpApi`. Em todos os casos `title` e
-`url` são obrigatórios.
+externos normalizados e vagas coletadas, `source` pode ser `Gupy`, `Indeed`,
+`LinkedIn`, `Greenhouse`, `Lever`, `Ashby` ou `GitHub`. O objeto mantém os dez
+campos do contrato atual; `posted_at` pode ser `null` quando a fonte não informa
+a data. Em todos os casos `title` e `url` são obrigatórios.
 
 ## Segurança e integridade do currículo
 
@@ -355,9 +392,12 @@ descobertas pelo buscador, a origem é `SerpApi`. Em todos os casos `title` e
 ## Estrutura
 
 - `collector/n8n_webhook.py`: API de processamento chamada pelo n8n.
-- `collector/runner.py`: coletor SerpApi e filtragem de vagas.
-- `collector/scheduler.py`: envio periódico de vagas ao Webhook Trigger n8n.
-- `collector/serpapi.py`: integração com Google Jobs via SerpApi.
+- `collector/runner.py`: registro dos coletores, filtros e grupos de execução.
+- `collector/scheduler.py`: ciclos frequente e JobSpy e despacho ao n8n.
+- `collector/jobspy.py`: buscas no LinkedIn/Indeed com limites e circuit-breaker.
+- `collector/github.py`: Issues abertas recentes e controle de rate-limit.
+- `collector/ats.py`: Gupy, Greenhouse, Lever e Ashby.
+- `config/ats_companies.example.json`: modelo dos quadros ATS configuráveis.
 - `matcher/`: avaliação de aderência e senioridade.
 - `tailor/`: adaptação do currículo usando apenas os dados-base.
 - `renderer/`: geração de PDF legível por ATS.

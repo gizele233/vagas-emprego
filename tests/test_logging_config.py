@@ -10,7 +10,7 @@ def test_json_formatter_includes_safe_fields_but_excludes_secrets():
         level=logging.ERROR,
         pathname=__file__,
         lineno=1,
-        msg="serpapi_job_webhook_rejected",
+        msg="job_webhook_rejected",
         args=(),
         exc_info=None,
     )

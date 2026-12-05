@@ -7,10 +7,11 @@ from collector.base import (
     is_excluded_seniority_title,
     is_mobile_focused_job,
     is_php_focused_job,
+    is_within_recent_hours,
     is_within_recent_days,
     requires_english,
 )
-from collector.runner import collect_all, filter_search_jobs
+from collector.runner import collect_all, collect_all_with_errors, filter_search_jobs
 from models import JobPosting
 
 
@@ -281,6 +282,27 @@ def test_recent_job_date_filter(posted_at, expected):
 
 
 @pytest.mark.parametrize(
+    ("posted_at", "expected"),
+    [
+        (None, True),
+        ("", True),
+        ("2026-12-04", True),
+        ("2026-12-03", True),
+        ("2026-12-03T11:55:00Z", True),
+        ("2026-12-03T11:54:59Z", False),
+        ("2026-12-04T11:00:00", True),
+        ("2026-12-04T12:05:00Z", True),
+        ("2026-12-04T12:05:01Z", False),
+        ("date unavailable", True),
+    ],
+)
+def test_recent_24_hour_filter_handles_precision_and_clock_skew(posted_at, expected):
+    now = datetime(2026, 12, 4, 12, tzinfo=timezone.utc)
+
+    assert is_within_recent_hours(posted_at, now=now) is expected
+
+
+@pytest.mark.parametrize(
     ("description", "expected"),
     [
         ("Inglês avançado obrigatório.", True),
@@ -298,29 +320,48 @@ def test_english_requirement_detection(description, expected):
     assert requires_english(description) is expected
 
 
-def test_automatic_collector_uses_only_serpapi(monkeypatch):
-    job = make_job(
-        "serpapi-job", "Frontend Developer", "Remoto", source="SerpApi"
+def test_runner_separates_frequent_sources_from_jobspy(monkeypatch):
+    github_job = make_job(
+        "github-job", "Frontend React", "Remoto", source="GitHub"
     )
-    captured: dict[str, object] = {}
+    ats_job = make_job(
+        "greenhouse-job", "Frontend React", "Remoto", source="Greenhouse"
+    )
+    indeed_job = make_job(
+        "indeed-job", "Frontend React", "Remoto", source="Indeed"
+    )
+    captured: list[tuple[str, object]] = []
 
-    async def collect(config, keywords):
-        captured["config"] = config
-        captured["keywords"] = keywords
-        return [job]
+    async def collect_github(repositories, max_age_hours):
+        captured.append(("github", (repositories, max_age_hours)))
+        return [github_job]
 
-    monkeypatch.setattr("collector.runner.collect_serpapi", collect)
+    async def collect_greenhouse(companies, max_age_hours):
+        captured.append(("greenhouse", (companies, max_age_hours)))
+        return [ats_job]
+
+    async def collect_jobspy(config):
+        captured.append(("jobspy", config))
+        return [indeed_job]
+
+    monkeypatch.setattr("collector.runner.collect_github", collect_github)
+    monkeypatch.setattr("collector.runner.collect_greenhouse", collect_greenhouse)
+    monkeypatch.setattr("collector.runner.collect_jobspy", collect_jobspy)
     config = {
-        "search_keywords": ["frontend developer"],
-        "serpapi": {"location": "Brazil"},
-        "gupy": [{"subdomain": "ignored"}],
-        "github": {"search_queries": ["ignored"]},
+        "max_age_hours": 24,
+        "search_keywords": ["frontend"],
+        "github": {"repositories": ["frontendbr/vagas"]},
+        "ats": {"greenhouse": [{"board_token": "example"}]},
+        "jobspy": {"terms": ["Frontend"], "enabled": True},
     }
 
-    results = asyncio.run(collect_all(config))
+    frequent, frequent_errors = asyncio.run(
+        collect_all_with_errors(config, "frequent")
+    )
+    jobspy, jobspy_errors = asyncio.run(collect_all_with_errors(config, "jobspy"))
 
-    assert results == [job]
-    assert captured == {
-        "config": {"location": "Brazil"},
-        "keywords": ["frontend developer"],
-    }
+    assert frequent == [github_job, ats_job]
+    assert frequent_errors == []
+    assert jobspy == [indeed_job]
+    assert jobspy_errors == []
+    assert {name for name, _ in captured} == {"github", "greenhouse", "jobspy"}

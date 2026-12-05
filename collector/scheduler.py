@@ -5,10 +5,9 @@ import json
 import logging
 import threading
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
-from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -17,8 +16,8 @@ from models import JobPosting
 from storage.database import JobDatabase
 
 logger = logging.getLogger(__name__)
-SEARCH_TIMEZONE = ZoneInfo("America/Sao_Paulo")
-SEARCH_HOUR = 9
+DEFAULT_FREQUENT_INTERVAL_MINUTES = 20
+DEFAULT_JOBSPY_INTERVAL_MINUTES = 120
 
 
 @dataclass(frozen=True)
@@ -44,7 +43,12 @@ def _pending_candidates(
 ) -> list[JobPosting]:
     candidates: list[JobPosting] = []
     for job in jobs:
-        if database.was_notified(job.id) or database.webhook_was_sent(job.id):
+        if (
+            database.was_notified(job.id)
+            or database.webhook_was_sent(job.id)
+            or database.delivery_was_claimed(job.id)
+            or database.has_duplicate_identity(job)
+        ):
             continue
         match = database.get_match(job.id)
         if match is not None and match.score < minimum_score:
@@ -71,7 +75,7 @@ async def _post_job(
         except httpx.HTTPError:
             if attempt == 2:
                 logger.exception(
-                    "serpapi_job_webhook_delivery_failed",
+                    "job_webhook_delivery_failed",
                     extra={"job_id": job.id},
                 )
                 return False
@@ -84,7 +88,7 @@ async def _post_job(
                 continue
         if not 200 <= response.status_code < 300:
             logger.error(
-                "serpapi_job_webhook_rejected",
+                "job_webhook_rejected",
                 extra={"job_id": job.id, "status_code": response.status_code},
             )
             return False
@@ -92,15 +96,16 @@ async def _post_job(
     return False
 
 
-async def dispatch_serpapi_jobs(
+async def dispatch_jobs(
     config: dict[str, Any],
     database: JobDatabase,
     webhook_url: str,
     token: str,
     minimum_score: int,
+    source_group: str = "frequent",
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> SearchDispatchResult:
-    found_jobs, failed_sources = await collect_all_with_errors(config)
+    found_jobs, failed_sources = await collect_all_with_errors(config, source_group)
     candidates = _pending_candidates(
         filter_search_jobs(found_jobs, config), database, minimum_score
     )
@@ -112,7 +117,9 @@ async def dispatch_serpapi_jobs(
     failed = 0
     async with httpx.AsyncClient(**client_options) as client:
         for job in candidates:
-            database.save_job(job)
+            saved = database.save_job(job)
+            if not saved and not database.has_job(job.id):
+                continue
             if await _post_job(client, webhook_url, token, job):
                 sent += 1
                 database.mark_webhook_sent(job.id)
@@ -128,14 +135,7 @@ async def dispatch_serpapi_jobs(
     )
 
 
-def _next_daily_run(now: datetime) -> datetime:
-    tomorrow = now.date() + timedelta(days=1)
-    return datetime.combine(
-        tomorrow, time(hour=SEARCH_HOUR), tzinfo=SEARCH_TIMEZONE
-    )
-
-
-class SerpApiJobScheduler:
+class JobCollectionScheduler:
     def __init__(
         self,
         config: dict[str, Any],
@@ -143,6 +143,10 @@ class SerpApiJobScheduler:
         webhook_url: str,
         token: str,
         minimum_score: int,
+        frequent_interval_minutes: int = DEFAULT_FREQUENT_INTERVAL_MINUTES,
+        jobspy_interval_minutes: int = DEFAULT_JOBSPY_INTERVAL_MINUTES,
+        ats_config_path: Path | str | None = None,
+        ats_validation_interval_hours: int = 24,
     ) -> None:
         if not token or len(token) < 24:
             raise RuntimeError(
@@ -154,25 +158,49 @@ class SerpApiJobScheduler:
         self.token = token
         self.minimum_score = minimum_score
         self.stop_event = threading.Event()
-        self.thread = threading.Thread(
-            target=self._run,
-            name="serpapi-job-scheduler",
-            daemon=True,
-        )
+        if frequent_interval_minutes < 1 or jobspy_interval_minutes < 1:
+            raise ValueError("Collector intervals must be positive minutes.")
+        if ats_validation_interval_hours < 1:
+            raise ValueError("ATS validation interval must be positive hours.")
+        self.intervals = {
+            "frequent": frequent_interval_minutes,
+            "jobspy": jobspy_interval_minutes,
+        }
+        self.ats_config_path = Path(ats_config_path) if ats_config_path else None
+        self.ats_validation_interval_hours = ats_validation_interval_hours
+        self.threads = [
+            threading.Thread(
+                target=self._run_group,
+                args=(group, interval),
+                name=f"job-collector-{group}",
+                daemon=True,
+            )
+            for group, interval in self.intervals.items()
+        ]
+        if self.ats_config_path is not None:
+            self.threads.append(
+                threading.Thread(
+                    target=self._run_daily_ats_validation,
+                    name="ats-slug-validation",
+                    daemon=True,
+                )
+            )
 
-    def _run_cycle(self) -> SearchDispatchResult:
+    def _run_cycle(self, source_group: str) -> SearchDispatchResult:
         result = asyncio.run(
-            dispatch_serpapi_jobs(
+            dispatch_jobs(
                 self.config,
                 self.database,
                 self.webhook_url,
                 self.token,
                 self.minimum_score,
+                source_group,
             )
         )
         logger.info(
-            "serpapi_search_cycle_completed",
+            "job_collection_cycle_completed",
             extra={
+                "source_group": source_group,
                 "discovered": result.discovered,
                 "candidates": result.candidates,
                 "sent": result.sent,
@@ -180,69 +208,72 @@ class SerpApiJobScheduler:
                 "failed_sources": json.dumps(result.failed_sources),
             },
         )
-        if not result.failed_sources and not result.failed:
-            self.database.set_state(
-                "serpapi_last_successful_run_date",
-                datetime.now(SEARCH_TIMEZONE).date().isoformat(),
-            )
         return result
 
-    def _run(self) -> None:
-        today = datetime.now(SEARCH_TIMEZONE).date()
-        last_attempted_date = (
-            today
-            if self.database.get_state("serpapi_last_successful_run_date")
-            == today.isoformat()
-            else None
-        )
-        if last_attempted_date is None:
-            try:
-                last_result = self._run_cycle()
-            except Exception:
-                logger.exception("serpapi_search_cycle_failed")
-                last_result = None
-            last_attempted_date = datetime.now(SEARCH_TIMEZONE).date()
-        else:
-            last_result = None
-
+    def _run_group(self, source_group: str, interval_minutes: int) -> None:
+        interval = interval_minutes * 60
         while not self.stop_event.is_set():
-            now = datetime.now(SEARCH_TIMEZONE)
-            already_ran_today = last_attempted_date == now.date()
-            if (
-                last_result is not None
-                and last_result.failed
-                and not last_result.failed_sources
-            ):
-                next_run = now + timedelta(minutes=5)
-            else:
-                next_run = datetime.combine(
-                    now.date(), time(hour=SEARCH_HOUR), tzinfo=SEARCH_TIMEZONE
-                )
-                if already_ran_today or next_run <= now:
-                    next_run = _next_daily_run(now)
-            delay = max(0.0, (next_run - now).total_seconds())
-            if self.stop_event.wait(delay):
-                return
             try:
-                last_result = self._run_cycle()
+                self._run_cycle(source_group)
             except Exception:
-                logger.exception("serpapi_search_cycle_failed")
-                last_result = None
-            last_attempted_date = datetime.now(SEARCH_TIMEZONE).date()
+                logger.exception(
+                    "job_collection_cycle_failed",
+                    extra={"source_group": source_group},
+                )
+            if self.stop_event.wait(interval):
+                return
+
+    def _validate_ats_slugs(self) -> None:
+        if self.ats_config_path is None:
+            return
+        from scripts.validate_ats_slugs import validate_and_save_config
+
+        filtered_config = validate_and_save_config(
+            self.ats_config_path,
+            progress=lambda message: logger.info(
+                "ats_slug_validation_progress",
+                extra={"validation_detail": message},
+            ),
+        )
+        self.config["ats"] = filtered_config
+        logger.info(
+            "ats_slug_validation_completed",
+            extra={
+                "config_path": str(self.ats_config_path),
+                "validated_platforms": [
+                    platform
+                    for platform in ("gupy", "greenhouse", "lever", "ashby")
+                    if filtered_config.get(platform)
+                ],
+            },
+        )
+
+    def _run_daily_ats_validation(self) -> None:
+        interval = self.ats_validation_interval_hours * 60 * 60
+        while not self.stop_event.is_set():
+            try:
+                self._validate_ats_slugs()
+            except Exception:
+                logger.exception("ats_slug_validation_failed")
+            if self.stop_event.wait(interval):
+                return
 
     def start(self) -> None:
-        self.thread.start()
+        for thread in self.threads:
+            thread.start()
         logger.info(
-            "serpapi_job_scheduler_started",
+            "job_collection_scheduler_started",
             extra={
                 "webhook_host": urlsplit(self.webhook_url).netloc,
                 "webhook_path": urlsplit(self.webhook_url).path,
-                "timezone": str(SEARCH_TIMEZONE),
-                "daily_run_hour": SEARCH_HOUR,
+                "frequent_interval_minutes": self.intervals["frequent"],
+                "jobspy_interval_minutes": self.intervals["jobspy"],
+                "ats_validation_interval_hours": self.ats_validation_interval_hours,
             },
         )
 
     def stop(self) -> None:
         self.stop_event.set()
-        if self.thread.is_alive():
-            self.thread.join(timeout=5)
+        for thread in self.threads:
+            if thread.is_alive():
+                thread.join(timeout=5)

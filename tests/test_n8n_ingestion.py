@@ -116,19 +116,44 @@ def test_reprocessing_claimed_job_does_not_return_another_pdf(api):
     assert "pdf_base64" not in repeated_result
 
 
-def test_process_job_accepts_serpapi_and_preserves_search_id(api):
+def test_process_job_deduplicates_same_company_title_across_sources(api):
+    api_url, database = api
+    original = {
+        **valid_job(),
+        "source": "Greenhouse",
+        "company": "Café Tech",
+        "title": "Desenvolvedora Frontend Pleno",
+    }
+    _, first_result = request(api_url, "/process-job", original)
+    repeated = {
+        **valid_job(),
+        "source": "LinkedIn",
+        "company": "Cafe   Tech",
+        "title": "  DESENVOLVEDORA FRONTEND PLENO ",
+        "url": "https://example.com/vaga-espelhada",
+    }
+
+    status, repeated_result = request(api_url, "/process-job", repeated)
+
+    assert status == 200
+    assert database.has_job(first_result["job"]["id"])
+    assert repeated_result["duplicate"] is True
+    assert "pdf_base64" not in repeated_result
+
+
+def test_process_job_accepts_github_and_preserves_search_id(api):
     api_url, database = api
     job = {
         **valid_job(),
-        "source": "SerpApi",
-        "id": "serpapi-stable-job-id",
+        "source": "GitHub",
+        "id": "github-stable-job-id",
     }
 
     status, result = request(api_url, "/process-job", job)
 
     assert status == 200
-    assert result["job"]["id"] == "serpapi-stable-job-id"
-    assert database.has_job("serpapi-stable-job-id")
+    assert result["job"]["id"] == "github-stable-job-id"
+    assert database.has_job("github-stable-job-id")
 
 
 def test_process_job_score_69_does_not_return_pdf(api, monkeypatch):
@@ -193,7 +218,7 @@ def test_process_job_rejects_mandatory_english_before_matching(api, monkeypatch)
     assert not database.has_job(result["job"]["id"])
 
 
-def test_process_job_rejects_vacancy_older_than_two_weeks_before_matching(
+def test_process_job_rejects_vacancy_older_than_24_hours_before_matching(
     api, monkeypatch
 ):
     api_url, database = api
@@ -209,7 +234,7 @@ def test_process_job_rejects_vacancy_older_than_two_weeks_before_matching(
     assert status == 200
     assert result["passed"] is False
     assert result["rejected"] is True
-    assert result["reason"] == "Vaga descartada: publicada há mais de 14 dias."
+    assert result["reason"] == "Vaga descartada: publicada há mais de 24 horas."
     assert "match" not in result
     assert not database.has_job(result["job"]["id"])
 

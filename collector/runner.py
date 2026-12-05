@@ -1,5 +1,6 @@
 import json
 from collections.abc import Awaitable, Callable
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -9,12 +10,14 @@ from collector.base import (
     collect_independently_with_errors,
     is_excluded_seniority_title,
     is_mobile_focused_job,
-    is_within_recent_days,
+    is_within_recent_hours,
     matches_keywords,
     normalize_text,
     requires_english,
 )
-from collector.serpapi import collect_serpapi
+from collector.ats import collect_ashby, collect_greenhouse, collect_gupy, collect_lever
+from collector.github import collect_github
+from collector.jobspy import collect_jobspy
 from models import JobPosting
 
 
@@ -24,29 +27,68 @@ def load_config(path: str | Path) -> dict[str, Any]:
 
 
 def _collector_list(
-    config: dict[str, Any]
+    config: dict[str, Any], source_group: str = "frequent"
 ) -> list[tuple[str, Callable[[], Awaitable[list[JobPosting]]]]]:
-    keywords = config.get("search_keywords", KEYWORDS)
-    provider_config = config.get("serpapi", {})
-    return [
-        (
-            "SerpApi",
-            lambda: collect_serpapi(provider_config, keywords),
+    if source_group == "jobspy":
+        jobspy_config = config.get("jobspy", {})
+        if not jobspy_config.get("enabled", True):
+            return []
+        return [("JobSpy", lambda: collect_jobspy(jobspy_config))]
+    if source_group != "frequent":
+        raise ValueError(f"Unknown source group: {source_group}")
+
+    max_age_hours = int(config.get("max_age_hours", 24))
+    github_config = config.get("github", {})
+    ats_config = config.get("ats", {})
+    collectors: list[tuple[str, Callable[[], Awaitable[list[JobPosting]]]]] = []
+
+    repositories = github_config.get("repositories", [])
+    if repositories:
+        collectors.append(
+            (
+                "GitHub",
+                lambda: collect_github(repositories, max_age_hours),
+            )
         )
-    ]
+
+    gupy_configs = ats_config.get("gupy", [])
+    if gupy_configs:
+        collectors.append(
+            (
+                "Gupy",
+                lambda: collect_gupy(gupy_configs, config.get("search_keywords", KEYWORDS)),
+            )
+        )
+
+    for name, key, collector in (
+        ("Greenhouse", "greenhouse", collect_greenhouse),
+        ("Lever", "lever", collect_lever),
+        ("Ashby", "ashby", collect_ashby),
+    ):
+        company_configs = ats_config.get(key, [])
+        if company_configs:
+            collectors.append(
+                (
+                    name,
+                    lambda entries=company_configs, collect=collector: collect(
+                        entries, max_age_hours
+                    ),
+                )
+            )
+    return collectors
 
 
 async def collect_all(
-    config: dict[str, Any]
+    config: dict[str, Any], source_group: str = "frequent"
 ) -> list[JobPosting]:
-    return await collect_independently(_collector_list(config))
+    return await collect_independently(_collector_list(config, source_group))
 
 
 async def collect_all_with_errors(
-    config: dict[str, Any]
+    config: dict[str, Any], source_group: str = "frequent"
 ) -> tuple[list[JobPosting], list[str]]:
     return await collect_independently_with_errors(
-        _collector_list(config)
+        _collector_list(config, source_group)
     )
 
 
@@ -76,7 +118,13 @@ def filter_search_jobs(
             continue
         if is_mobile_focused_job(job.title, job.description):
             continue
-        if not is_within_recent_days(job.posted_at):
+        if not is_within_recent_hours(
+            job.posted_at,
+            int(config.get("max_age_hours", 24)),
+            clock_skew=timedelta(
+                minutes=int(config.get("clock_skew_minutes", 5))
+            ),
+        ):
             continue
         text = f"{job.title} {job.description}"
         if not matches_keywords(text, keywords):

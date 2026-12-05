@@ -1,5 +1,5 @@
 {
-  "name": "SerpApi job search and alerts to Python and Telegram",
+  "name": "Multi-source job search and alerts to Python and Telegram",
   "nodes": [
     {
       "parameters": {

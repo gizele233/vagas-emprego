@@ -13,6 +13,8 @@ services:
       OUTPUT_DIR: /app/output
     volumes:
       - ./base_resume.json:/app/base_resume.json:ro
+      - ./config/companies.json:/app/config/companies.json:ro
+      - ./config/ats_companies.json:/app/config/ats_companies.json:ro
       - python_data:/app/data
       - generated_pdfs:/app/output
     expose:

@@ -153,6 +153,88 @@ def is_within_recent_days(
     return timedelta(0) <= age <= timedelta(days=max_age_days)
 
 
+def is_within_recent_hours(
+    posted_at: str | None,
+    max_age_hours: int = 24,
+    now: datetime | None = None,
+    clock_skew: timedelta = timedelta(minutes=5),
+) -> bool:
+    if max_age_hours < 0:
+        raise ValueError("max_age_hours cannot be negative.")
+    if not posted_at or not posted_at.strip():
+        return True
+
+    current_time = now or datetime.now(timezone.utc)
+    if current_time.tzinfo is None:
+        current_time = current_time.replace(tzinfo=timezone.utc)
+    current_time = current_time.astimezone(timezone.utc)
+    raw_posted_at = posted_at.strip()
+    normalized = normalize_text(raw_posted_at)
+    if normalized in {
+        "today",
+        "just posted",
+        "recently posted",
+        "agora",
+        "agora mesmo",
+        "hoje",
+        "yesterday",
+        "ontem",
+    }:
+        return True
+
+    relative_pattern = re.compile(
+        r"\b(?P<amount>\d+|um|uma)\s*"
+        r"(?P<unit>minutes?|mins?|minutos?|hours?|hrs?|horas?|h|days?|dias?|d|"
+        r"weeks?|semanas?|months?|mes(?:es)?|years?|anos?)\b"
+        r"(?:\s+ago|\s+atras)?\b"
+    )
+    relative_match = relative_pattern.search(normalized)
+    if relative_match:
+        amount_text = relative_match.group("amount")
+        amount = int(amount_text) if amount_text.isdigit() else 1
+        unit = relative_match.group("unit")
+        if unit.startswith(("minute", "minuto", "min")):
+            elapsed = timedelta(minutes=amount)
+        elif unit.startswith(("hour", "hora", "hr")) or unit == "h":
+            elapsed = timedelta(hours=amount)
+        elif unit.startswith(("day", "dia")) or unit == "d":
+            elapsed = timedelta(days=amount)
+        elif unit.startswith(("week", "semana")):
+            elapsed = timedelta(weeks=amount)
+        elif unit.startswith(("month", "mes")):
+            elapsed = timedelta(days=30 * amount)
+        else:
+            elapsed = timedelta(days=365 * amount)
+        return elapsed <= timedelta(hours=max_age_hours) + clock_skew
+
+    try:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_posted_at):
+            published_date = date.fromisoformat(raw_posted_at)
+            earliest_acceptable_date = (
+                current_time - timedelta(hours=max_age_hours) - clock_skew
+            ).date()
+            return published_date >= earliest_acceptable_date
+        published = datetime.fromisoformat(raw_posted_at.replace("Z", "+00:00"))
+    except (ValueError, OverflowError):
+        for date_format in ("%d/%m/%Y", "%Y/%m/%d"):
+            try:
+                published_date = datetime.strptime(
+                    raw_posted_at, date_format
+                ).date()
+                earliest_acceptable_date = (
+                    current_time - timedelta(hours=max_age_hours) - clock_skew
+                ).date()
+                return published_date >= earliest_acceptable_date
+            except ValueError:
+                continue
+        return True
+
+    if published.tzinfo is None:
+        published = published.replace(tzinfo=timezone.utc)
+    age = current_time - published.astimezone(timezone.utc)
+    return -clock_skew <= age <= timedelta(hours=max_age_hours) + clock_skew
+
+
 def is_excluded_seniority_title(title: str) -> bool:
     normalized = normalize_text(title)
     excluded_patterns = (

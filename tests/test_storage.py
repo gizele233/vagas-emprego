@@ -17,3 +17,40 @@ def test_job_deduplication_and_message_delivery_state(tmp_path):
     assert not database.message_was_sent(job.id)
     database.mark_message_sent(job.id)
     assert database.message_was_sent(job.id)
+
+
+def test_job_deduplication_normalizes_company_title_across_sources(tmp_path):
+    database = JobDatabase(tmp_path / "jobs.db")
+    original = JobPosting(
+        id="greenhouse-job",
+        title="Desenvolvedora Frontend Pleno",
+        company="Café Tech",
+        source="Greenhouse",
+        url="https://jobs.example.com/role/123?utm_source=board",
+    )
+    from_other_source = JobPosting(
+        id="linkedin-job",
+        title="  DESENVOLVEDORA   FRONTEND PLENO ",
+        company="Cafe   Tech",
+        source="LinkedIn",
+        url="https://linkedin.example.com/jobs/456",
+    )
+
+    assert database.save_job(original)
+    assert database.has_duplicate_identity(from_other_source)
+    assert not database.save_job(from_other_source)
+    assert not database.has_job(from_other_source.id)
+
+
+def test_legacy_serpapi_rows_remain_readable_after_collector_removal(tmp_path):
+    database = JobDatabase(tmp_path / "jobs.db")
+    legacy_job = JobPosting(
+        id="legacy-serpapi-job",
+        title="Frontend Developer",
+        company="Empresa Legada",
+        source="SerpApi",
+        url="https://example.com/legacy-job",
+    )
+
+    assert database.save_job(legacy_job)
+    assert database.pending_jobs() == [legacy_job]
