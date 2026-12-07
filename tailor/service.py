@@ -20,29 +20,114 @@ class ResumeOrdering(BaseModel):
     project_order: list[int]
 
 
+_ANNOUNCEMENT_PREFIX = re.compile(
+    r"^(?:vagas?(?:\s+(?:de|para))?|oportunidades?(?:\s+(?:de|para))?|"
+    r"posic(?:ão|ao|ões|oes)(?:\s+(?:de|para))?|job(?:\s+opening)?)\b[\s:|\-–—]*",
+    re.IGNORECASE,
+)
+_ROLE_NOUN_PATTERN = re.compile(
+    r"\b(?:desenvolvedor(?:\(a\)|a)?|developer|engineer|engenheir[oa](?:\(a\))?|"
+    r"programador(?:\(a\)|a)?|programmer|analista|analyst|architect|"
+    r"arquitet[oa](?:\(a\))?|especialista|specialist|consultor(?:\(a\)|a)?|"
+    r"consultant|estagi[áa]ri[oa](?:\(a\))?|intern|dev|tech\s*lead|"
+    r"product\s+owner|product\s+manager|scrum\s+master|qa|sre|devops)\b",
+    re.IGNORECASE,
+)
+_SENIORITY_ONLY_SEGMENT = re.compile(
+    r"^(?:j[úu]nior|jr\.?|pleno|pl\.?|mid(?:[- ]level)?|associate|"
+    r"s[êe]nior|sr\.?|i{1,3}|[1-3])$",
+    re.IGNORECASE,
+)
+_METADATA_ONLY_SEGMENT = re.compile(
+    r"^(?:(?:100%\s*)?(?:remoto|remote(?:\s+work)?|trabalho\s+remoto|"
+    r"home\s+office|h[íi]brido|hybrid|presencial|on[- ]?site)|"
+    r"pj|clt|tempo\s+integral|full[- ]?time|part[- ]?time|freelance|"
+    r"com\s+ingl[êe]s|english\s+required|brasil|brazil|latam|"
+    r"latin\s+america|south\s+america|anywhere|pcd|"
+    r"(?:at|em|na|no|da|do|de|e|ou|or)+)$",
+    re.IGNORECASE,
+)
+_TRAILING_METADATA = re.compile(
+    r"(?:[\s,/\-–—]+(?:"
+    r"(?:100%\s*)?(?:remoto(?:\s+em\s+d[óo]lar)?|remote(?:\s+work)?|"
+    r"trabalho\s+remoto|home\s+office|h[íi]brido|hybrid|presencial|on[- ]?site)|"
+    r"pj|clt|com\s+ingl[êe]s|brasil|brazil|latam|latin\s+america|south\s+america|"
+    r"(?:brazil|brasil|latam)\s+(?:or|ou|e)\s+(?:brazil|brasil|latam)"
+    r"))+$",
+    re.IGNORECASE,
+)
+
+
+def _strip_non_gender_parentheticals(value: str) -> str:
+    return re.sub(
+        r"\((?!\s*(?:a|as|o|os)\s*\))[^)]*\)",
+        " ",
+        value,
+        flags=re.IGNORECASE,
+    )
+
+
 def clean_target_title(title: str, company: str = "") -> str:
-    if company.strip():
-        title = re.sub(
-            rf"(?<!\w){re.escape(company.strip())}(?!\w)",
-            "",
-            title,
-            flags=re.IGNORECASE,
-        )
-    title = re.sub(r"\[[A-Z]{2,}-?\d+\]|\(#\d+\)", "", title)
-    title = re.sub(
+    """Extrai apenas o cargo anunciado, removendo modalidade, empresa e metadados."""
+    cleaned = re.sub(
         r"[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]",
         "",
         title,
     )
-    title = re.sub(r"\s+", " ", title).strip()
-    title = re.sub(
+    if company.strip():
+        cleaned = re.sub(
+            rf"(?<!\w){re.escape(company.strip())}(?!\w)",
+            " ",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+    cleaned = re.sub(r"\[[^\]]*\]", " ", cleaned)
+    cleaned = _strip_non_gender_parentheticals(cleaned)
+    cleaned = re.sub(r"^\s*#?\d{3,}\s*[-–—|:]+\s*", "", cleaned)
+
+    raw_segments = re.split(r"\s*[|•—–]\s*|\s+-\s+", cleaned)
+    segments: list[str] = []
+    for segment in raw_segments:
+        candidate = _ANNOUNCEMENT_PREFIX.sub("", segment.strip())
+        candidate = re.sub(r"\s+", " ", candidate).strip(" -|,:@/")
+        candidate = re.sub(
+            r"(?:\s+(?:at|em|na|no|da|do|de)\b)+$",
+            "",
+            candidate,
+            flags=re.IGNORECASE,
+        ).strip(" -|,:@/")
+        if not candidate or _METADATA_ONLY_SEGMENT.fullmatch(candidate):
+            continue
+        segments.append(candidate)
+
+    selected = ""
+    selected_index = -1
+    for index, segment in enumerate(segments):
+        if _ROLE_NOUN_PATTERN.search(segment):
+            selected = segment
+            selected_index = index
+            break
+    if not selected and segments:
+        selected = segments[0]
+        selected_index = 0
+
+    if (
+        selected
+        and selected_index + 1 < len(segments)
+        and _SENIORITY_ONLY_SEGMENT.fullmatch(segments[selected_index + 1])
+        and not _SENIORITY_ONLY_SEGMENT.search(selected.split()[-1])
+    ):
+        selected = f"{selected} {segments[selected_index + 1]}"
+
+    selected = _TRAILING_METADATA.sub("", selected)
+    selected = re.sub(
         r"(?:\s+(?:at|em|na|no|da|do|de)\b)+$",
         "",
-        title,
+        selected,
         flags=re.IGNORECASE,
     )
-    title = title.strip(" -|,:@")
-    return title or "Desenvolvedora de Software"
+    selected = re.sub(r"\s+", " ", selected).strip(" -|,:@/")
+    return selected or "Desenvolvedora de Software"
 
 
 def _ordered_highlights(

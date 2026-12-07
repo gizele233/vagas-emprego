@@ -59,6 +59,76 @@ def test_target_headline_removes_company_suffix_from_job_title():
     assert tailored.target_role == "Frontend Engineer"
 
 
+def test_target_headline_keeps_only_role_and_strips_extra_job_metadata():
+    from tailor.service import clean_target_title
+
+    cases = [
+        (
+            "VAGA | Desenvolvedor Backend Pleno com IA | PJ | Remoto",
+            "",
+            "Desenvolvedor Backend Pleno com IA",
+        ),
+        (
+            "Vaga de Frontend Developer Pleno | Next.js e TypeScript | Remoto (Sensedia)",
+            "Casa Do Dev",
+            "Frontend Developer Pleno",
+        ),
+        (
+            "[Remoto] Frontend Engineer na BotCity",
+            "BotCity",
+            "Frontend Engineer",
+        ),
+        (
+            "100% remoto | Igma - Desenvolvedor(a) Full-Stack Pleno",
+            "Igma",
+            "Desenvolvedor(a) Full-Stack Pleno",
+        ),
+        (
+            "Frontend Developer (React) - Remote Work",
+            "BairesDev",
+            "Frontend Developer",
+        ),
+        (
+            "Desenvolvedor de Sistemas Fullstack | Java e React | Time de Cadastro | CSC",
+            "Cresol",
+            "Desenvolvedor de Sistemas Fullstack",
+        ),
+        (
+            "Desenvolvedor(a) Front-End Pleno – React/IA (Remoto)",
+            "Empresa",
+            "Desenvolvedor(a) Front-End Pleno",
+        ),
+        (
+            "22430-Desenvolvedor(a) Fullstack Pleno",
+            "Hitss",
+            "Desenvolvedor(a) Fullstack Pleno",
+        ),
+        (
+            "JavaScript Front-End Developer | Mid (Remote)",
+            "Compass UOL",
+            "JavaScript Front-End Developer Mid",
+        ),
+        (
+            "Analista de IA e Automação Pleno — LLMs e RPA",
+            "Orbite Consulting",
+            "Analista de IA e Automação Pleno",
+        ),
+        (
+            "Frontend Software Engineer - Latin America (Brazil, Colômbia or Peru)",
+            "Zallpy Digital",
+            "Frontend Software Engineer",
+        ),
+        (
+            "Fullstack Developer Python e Node.js remoto em dólar",
+            "Strider",
+            "Fullstack Developer Python e Node.js",
+        ),
+    ]
+
+    for raw_title, company, expected in cases:
+        assert clean_target_title(raw_title, company) == expected
+
+
 def test_llm_prioritizes_existing_resume_content_without_rewriting_it(monkeypatch):
     base_resume = {
         "skills": {
