@@ -219,6 +219,27 @@ class JobDatabase:
             passed=row["score"] >= 70,
         )
 
+    def rejected_jobs(
+        self, minimum_score: int, limit: int = 100, offset: int = 0
+    ) -> tuple[int, list[dict[str, object]]]:
+        with self._connect() as connection:
+            count = connection.execute(
+                "SELECT COUNT(*) FROM jobs WHERE score < ?", (minimum_score,)
+            ).fetchone()[0]
+            rows = connection.execute(
+                """
+                SELECT id, source, company, title, url, description, location,
+                       work_model, employment_type, posted_at, collected_at,
+                       score, profile, match_reason AS reason
+                FROM jobs
+                WHERE score < ?
+                ORDER BY collected_at DESC, id
+                LIMIT ? OFFSET ?
+                """,
+                (minimum_score, limit, offset),
+            ).fetchall()
+        return count, [dict(row) for row in rows]
+
     def unnotified_matches(self, minimum_score: int) -> list[tuple[JobPosting, MatchResult]]:
         with self._connect() as connection:
             rows = connection.execute(

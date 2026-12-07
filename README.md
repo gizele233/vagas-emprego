@@ -304,8 +304,20 @@ do socket manualmente.
 ## API e busca
 
 A API Python expõe `GET /health`, `POST /process-job` e
-`POST /delivery-status` na porta `N8N_INGEST_PORT` (padrão 8765). As rotas
-POST exigem `N8N_INGEST_TOKEN`. `JOB_SEARCH_CONFIG` define os termos, janela de
+`POST /delivery-status` na porta `N8N_INGEST_PORT` (padrão 8765). Também expõe
+`GET /rejected-jobs`, que lista o histórico de vagas pontuadas abaixo de
+`MIN_MATCH_SCORE`, incluindo nota, perfil e justificativa do matcher. Essa rota
+exige `Authorization: Bearer <N8N_INGEST_TOKEN>` e aceita `limit` (1 a 500) e
+`offset` para paginação; por padrão retorna até 100 registros. Por exemplo:
+
+```bash
+curl -H "Authorization: Bearer $N8N_INGEST_TOKEN" \
+  "http://127.0.0.1:8765/rejected-jobs?limit=100&offset=0"
+```
+
+As rejeições pelos filtros aplicados antes da pontuação ainda não são incluídas
+nesse histórico. As rotas POST exigem `N8N_INGEST_TOKEN`. `JOB_SEARCH_CONFIG`
+define os termos, janela de
 idade, repositórios GitHub e frequência dos ciclos. `ATS_COMPANIES_CONFIG`
 aponta para os slugs de Greenhouse, Lever, Ashby e Gupy. `GITHUB_TOKEN` é
 opcional e fica somente no `.env`.

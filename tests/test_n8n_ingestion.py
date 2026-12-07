@@ -82,6 +82,19 @@ def request(api_url: str, path: str, body: dict, token: str = TOKEN):
         return error.code, json.loads(error.read())
 
 
+def get_request(api_url: str, path: str, token: str = TOKEN):
+    req = Request(
+        f"{api_url}{path}",
+        headers={"Authorization": "Bearer " + token},
+        method="GET",
+    )
+    try:
+        with urlopen(req, timeout=3) as response:
+            return response.status, json.loads(response.read())
+    except HTTPError as error:
+        return error.code, json.loads(error.read())
+
+
 def valid_job() -> dict:
     return {
         "source": "LinkedIn",
@@ -375,3 +388,34 @@ def test_search_jobs_route_is_not_exposed(api):
 
     assert status == 404
     assert result["error"] == "not_found"
+
+
+def test_rejected_jobs_history_requires_token_and_returns_match_details(
+    api, monkeypatch
+):
+    api_url, database = api
+
+    async def reject_job(*args):
+        return MatchResult(
+            score=54,
+            profile="frontend_pleno",
+            reason="Pouca experiência com React.",
+            passed=False,
+        )
+
+    monkeypatch.setattr("collector.n8n_webhook.score_job", reject_job)
+    status, processed = request(api_url, "/process-job", valid_job())
+    assert status == 200
+    assert processed["passed"] is False
+
+    status, unauthorized = get_request(api_url, "/rejected-jobs", "bad")
+    assert status == 401
+    assert unauthorized["error"] == "unauthorized"
+
+    status, history = get_request(api_url, "/rejected-jobs?limit=10")
+    assert status == 200
+    assert history["count"] == 1
+    assert history["minimum_score"] == 70
+    assert history["jobs"][0]["score"] == 54
+    assert history["jobs"][0]["reason"] == "Pouca experiência com React."
+    assert database.has_job(processed["job"]["id"])

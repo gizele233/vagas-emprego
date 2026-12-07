@@ -8,7 +8,7 @@ import logging
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, ValidationError
 
@@ -212,10 +212,42 @@ class N8nProcessingServer:
                 self.wfile.write(encoded)
 
             def do_GET(self) -> None:
-                if urlsplit(self.path).path == "/health":
+                parsed_path = urlsplit(self.path)
+                if parsed_path.path == "/health":
                     self.respond(200, {"ok": True})
                     return
-                self.respond(404, {"error": "not_found"})
+                if parsed_path.path != "/rejected-jobs":
+                    self.respond(404, {"error": "not_found"})
+                    return
+
+                authorization = self.headers.get("Authorization", "")
+                supplied_token = authorization.removeprefix("Bearer ").strip()
+                if not hmac.compare_digest(supplied_token, expected_token):
+                    self.respond(401, {"error": "unauthorized"})
+                    return
+
+                query = parse_qs(parsed_path.query)
+                try:
+                    limit = int(query.get("limit", ["100"])[0])
+                    offset = int(query.get("offset", ["0"])[0])
+                except ValueError:
+                    self.respond(400, {"error": "invalid_pagination"})
+                    return
+                if not 1 <= limit <= 500 or offset < 0:
+                    self.respond(400, {"error": "invalid_pagination"})
+                    return
+
+                count, jobs = database.rejected_jobs(minimum_score, limit, offset)
+                self.respond(
+                    200,
+                    {
+                        "minimum_score": minimum_score,
+                        "count": count,
+                        "limit": limit,
+                        "offset": offset,
+                        "jobs": jobs,
+                    },
+                )
 
             def do_POST(self) -> None:
                 route = urlsplit(self.path).path
