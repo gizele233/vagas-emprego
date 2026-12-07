@@ -1,11 +1,31 @@
 {
   "max_age_hours": 24,
   "clock_skew_minutes": 5,
-  "search_keywords": ["frontend", "front-end", "react", "fullstack"],
+  "eligibility": {
+    "allow_internships": false
+  },
+  "search_keywords": [
+    "frontend",
+    "front-end",
+    "react",
+    "next.js",
+    "nextjs",
+    "fullstack",
+    "full-stack",
+    "automacao",
+    "n8n",
+    "langchain",
+    "crewai",
+    "llm",
+    "mcp",
+    "rag",
+    "agentes ia",
+    "inteligencia artificial"
+  ],
   "work_model": ["Remoto"],
   "jobspy": {
     "enabled": true,
-    "terms": ["Frontend", "React", "Fullstack"],
+    "terms": ["Frontend", "React", "Fullstack", "Automação IA", "n8n"],
     "location": "Brazil",
     "country_indeed": "Brazil",
     "hours_old": 24,

@@ -391,7 +391,7 @@ def test_process_job_rejects_mobile_role_before_matching(api, monkeypatch):
     assert not database.has_job(result["job"]["id"])
 
 
-def test_process_job_php_focused_role_is_scored_and_does_not_get_pdf(api, monkeypatch):
+def test_process_job_backend_php_without_ai_is_rejected_before_matching(api, monkeypatch):
     api_url, _ = api
 
     async def score_php_role(*args):
@@ -413,9 +413,10 @@ def test_process_job_php_focused_role_is_scored_and_does_not_get_pdf(api, monkey
 
     assert status == 200
     assert result["passed"] is False
-    assert result["match"]["score"] == 59
+    assert result["rejected"] is True
+    assert "fora das trilhas" in result["reason"]
+    assert "match" not in result
     assert "pdf_base64" not in result
-    assert "telegram_message" not in result
 
 
 def test_process_job_keeps_react_role_with_incidental_php_mention(api, monkeypatch):

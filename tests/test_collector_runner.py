@@ -145,6 +145,7 @@ def test_search_filter_drops_jobs_without_brazil_eligibility():
         "brazil-eligible",
         "Frontend Developer",
         "Remoto",
+        description="React, TypeScript e interfaces para equipes LATAM.",
         location="Remote, LATAM",
     )
     foreign = make_job(
@@ -180,9 +181,48 @@ def test_search_filter_keeps_job_when_location_is_missing():
     assert results == [job]
 
 
+@pytest.mark.parametrize(
+    "location",
+    ["Remoto", "Remote", "100% Remoto", "Híbrido", "Não informado"],
+)
+def test_search_filter_keeps_job_when_location_only_states_work_model(location):
+    job = make_job(
+        "work-model-only-location",
+        "Desenvolvedor Backend Pleno com IA",
+        "Remoto",
+        description="Python, APIs REST, integração de LLMs e agentes com IA.",
+        source="LinkedIn",
+        location=location,
+    )
+
+    results = filter_search_jobs(
+        [job],
+        {"work_model": ["Remoto"]},
+    )
+
+    assert results == [job]
+
+
+def test_geographic_filter_rejects_english_remote_job_without_brazil_eligibility():
+    english_remote = make_job(
+        "en-remote",
+        "Frontend Developer",
+        "Remoto",
+        description="We are looking for a developer to build web apps with React and TypeScript.",
+        source="LinkedIn",
+        location="Remote",
+    )
+
+    assert is_brazil_eligible_job(english_remote) is False
+
+
 def test_search_filter_matches_keywords_and_remote_synonyms_and_deduplicates():
-    remote = make_job("remote", "Frontend Developer", "Remote")
-    hybrid = make_job("hybrid", "Desenvolvedora Frontend", "Híbrido")
+    remote = make_job(
+        "remote", "Frontend Developer", "Remote", "React e TypeScript."
+    )
+    hybrid = make_job(
+        "hybrid", "Desenvolvedora Frontend", "Híbrido", "React e TypeScript."
+    )
 
     results = filter_search_jobs(
         [remote, remote.model_copy(), hybrid],
@@ -196,7 +236,9 @@ def test_search_filter_matches_keywords_and_remote_synonyms_and_deduplicates():
 
 
 def test_search_filter_can_include_hybrid_roles():
-    job = make_job("hybrid", "Desenvolvedora Frontend", "Híbrido")
+    job = make_job(
+        "hybrid", "Desenvolvedora Frontend", "Híbrido", "React e TypeScript."
+    )
 
     results = filter_search_jobs(
         [job],
@@ -210,7 +252,9 @@ def test_search_filter_can_include_hybrid_roles():
 
 
 def test_search_filter_matches_job_title_variants():
-    job = make_job("frontend-engineer", "Frontend Engineer", "Remoto")
+    job = make_job(
+        "frontend-engineer", "Frontend Engineer", "Remoto", "React e TypeScript."
+    )
 
     results = filter_search_jobs(
         [job],
@@ -248,7 +292,7 @@ def test_search_filter_excludes_jobs_older_than_two_weeks_and_keeps_unknown_date
     assert results == [undated_job]
 
 
-def test_search_filter_keeps_php_job_for_matcher_framework_scoring():
+def test_search_filter_rejects_frontend_without_react_even_with_php():
     job = make_job(
         "php-frontend",
         "Frontend Developer",
@@ -264,7 +308,7 @@ def test_search_filter_keeps_php_job_for_matcher_framework_scoring():
         },
     )
 
-    assert results == [job]
+    assert results == []
 
 
 def test_search_filter_excludes_jobs_requiring_english():
@@ -272,19 +316,19 @@ def test_search_filter_excludes_jobs_requiring_english():
         "english-required",
         "Frontend Developer",
         "Remoto",
-        "Inglês avançado obrigatório para comunicação diária.",
+        "React. Inglês avançado obrigatório para comunicação diária.",
     )
     optional = make_job(
         "english-optional",
         "Frontend Developer",
         "Remoto",
-        "Inglês é desejável, mas não obrigatório.",
+        "React. Inglês é desejável, mas não obrigatório.",
     )
     explicitly_not_required = make_job(
         "english-not-required",
         "Frontend Developer",
         "Remoto",
-        "Inglês não é obrigatório para esta posição.",
+        "React. Inglês não é obrigatório para esta posição.",
     )
 
     results = filter_search_jobs(
@@ -349,7 +393,7 @@ def test_search_filter_excludes_specialist_manager_and_tech_lead_titles(title):
         "regular-title",
         "Desenvolvedor Frontend Pleno",
         "Remoto",
-        "Trabalhar em conjunto com tech leads e gestores.",
+        "React e TypeScript. Trabalhar em conjunto com tech leads e gestores.",
     )
 
     results = filter_search_jobs(
@@ -373,6 +417,11 @@ def test_search_filter_excludes_specialist_manager_and_tech_lead_titles(title):
         ("Sr. Frontend Engineer", True),
         ("Tech Lead Frontend", True),
         ("Frontend Lead", True),
+        ("Staff Frontend Engineer", True),
+        ("Principal Software Engineer", True),
+        ("Head of Engineering", True),
+        ("Diretor de Tecnologia", True),
+        ("Arquiteto de Software", True),
         ("Desenvolvedor Frontend Pleno", False),
         ("Frontend Developer", False),
     ],
@@ -394,7 +443,9 @@ def test_excluded_seniority_title_detection(title, expected):
 )
 def test_search_filter_excludes_mobile_titles(title):
     mobile = make_job("mobile-title", title, "Remoto")
-    web = make_job("web-title", "Desenvolvedor Frontend", "Remoto")
+    web = make_job(
+        "web-title", "Desenvolvedor Frontend", "Remoto", "React e TypeScript."
+    )
 
     results = filter_search_jobs(
         [mobile, web],
@@ -600,3 +651,48 @@ def test_new_collectors_are_registered_and_fail_independently(monkeypatch):
     assert ("SmartRecruiters", ["smartrecruiters-company"], 24) in collected
     assert ("Programathor", ["frontend"], 24, 1) in collected
     assert ("Remotar", ["frontend"], 24, 2) in collected
+
+
+def test_filter_search_jobs_applies_tracks_and_internship_config():
+    nextjs_frontend = make_job(
+        "nextjs",
+        "Desenvolvedor Next.js Pleno",
+        "Remoto",
+        "Construção de aplicações web com Next.js e TypeScript.",
+    )
+    fullstack = make_job(
+        "fullstack",
+        "Desenvolvedor Fullstack",
+        "Remoto",
+        "React no frontend e FastAPI em Python no backend.",
+    )
+    ai_automation = make_job(
+        "ai",
+        "Analista de Automação e IA",
+        "Remoto",
+        "Construir workflows com n8n, APIs de LLM e agentes em Python.",
+    )
+    internship = make_job(
+        "intern",
+        "Estágio em Automação de IA",
+        "Remoto",
+        "Desenvolver fluxos em n8n e Python com APIs de LLM.",
+    )
+    rejected_stack = make_job(
+        "java-fullstack",
+        "Desenvolvedor Fullstack Pleno",
+        "Remoto",
+        "React, Java e Spring Boot.",
+    )
+
+    default_results = filter_search_jobs(
+        [nextjs_frontend, fullstack, ai_automation, internship, rejected_stack],
+        {"work_model": ["Remoto"]},
+    )
+    internship_results = filter_search_jobs(
+        [internship],
+        {"work_model": ["Remoto"], "eligibility": {"allow_internships": True}},
+    )
+
+    assert [job.id for job in default_results] == ["nextjs", "fullstack", "ai"]
+    assert [job.id for job in internship_results] == ["intern"]

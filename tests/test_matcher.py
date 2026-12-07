@@ -23,6 +23,13 @@ RESUME = {
     "skills": {
         "frontend_core": ["React.js", "TypeScript", "JavaScript"],
         "backend_junior": ["Python", "APIs RESTful"],
+        "ai_and_automation": [
+            "Engenharia de Prompt",
+            "CrewAI (Orquestração de Agentes)",
+            "MCP (Model Context Protocol em Python)",
+            "n8n",
+            "Make",
+        ],
     }
 }
 
@@ -113,11 +120,11 @@ def test_fullstack_role_with_senior_backend_is_penalized():
         ),
         RESUME,
     )
-    assert profile == "fullstack_balanced"
-    assert score < 60
+    assert profile == "frontend_pleno"
+    assert score == 0
 
 
-def test_applied_ai_is_bonus_but_classical_ml_is_penalized():
+def test_ai_automation_is_an_independent_track_and_classical_ml_is_rejected():
     ai_score, ai_profile, _ = _heuristic_score(
         job("Frontend Developer", "React, chatbot interface, LLM and prompt engineering"),
         RESUME,
@@ -126,8 +133,8 @@ def test_applied_ai_is_bonus_but_classical_ml_is_penalized():
         job("AI Engineer", "Train models from scratch with PyTorch and deep learning"),
         RESUME,
     )
-    assert ai_score >= 75
-    assert ai_profile == "frontend_pleno"
+    assert ai_score >= 70
+    assert ai_profile == "ai_automation"
     assert ml_score < 50
 
 
@@ -141,19 +148,22 @@ def test_ai_bonus_does_not_override_heavy_backend_penalty():
         RESUME,
     )
 
-    assert profile == "fullstack_ai_applied"
-    assert score < 60
+    assert profile == "frontend_pleno"
+    assert score == 0
 
 
-def test_applied_ai_bonus_does_not_promote_ai_only_roles():
+def test_ai_automation_roles_use_resume_skills_without_requiring_react():
     score, profile, reason = _heuristic_score(
-        job("AI Engineer Junior", "LLM integration and prompt engineering."),
+        job(
+            "AI Engineer Junior",
+            "LLM integration and prompt engineering via n8n.",
+        ),
         RESUME,
     )
 
-    assert profile == "frontend_pleno"
-    assert score < 75
-    assert "bônus por IA aplicada" not in reason
+    assert profile == "ai_automation"
+    assert score >= 70
+    assert "trilha técnica de automação de IA" in reason
 
 
 def test_angular_or_vue_without_react_is_strongly_penalized():
@@ -167,8 +177,8 @@ def test_angular_or_vue_without_react_is_strongly_penalized():
         )
 
         assert profile == "frontend_pleno"
-        assert score <= 59
-        assert "sem React" in reason
+        assert score == 0
+        assert "fora das trilhas" in reason
 
 
 def test_react_with_angular_or_vue_stays_eligible():
@@ -195,8 +205,8 @@ def test_react_with_angular_or_vue_stays_eligible():
 def test_angular_vue_or_php_without_react_has_maximum_score_59(title, description):
     score, _, reason = _heuristic_score(job(title, description), RESUME)
 
-    assert score <= 59
-    assert "sem React" in reason
+    assert score == 0
+    assert "fora das trilhas" in reason
 
 
 def test_php_focused_role_with_react_is_not_capped():

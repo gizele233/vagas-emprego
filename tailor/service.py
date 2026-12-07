@@ -50,7 +50,7 @@ def _ordered_highlights(
 ) -> list[str]:
     vacancy_terms = set(re.findall(r"[a-zA-ZÀ-ÿ0-9+#.]{3,}", description.lower()))
     preferred = "frontend"
-    if profile in ("fullstack_balanced", "fullstack_ai_applied"):
+    if profile in ("fullstack_balanced", "fullstack_ai_applied", "ai_automation"):
         preferred = "fullstack"
     if profile == "backend_jr":
         preferred = "backend"
@@ -184,7 +184,10 @@ async def tailor_resume(
 ) -> TailoredResume:
     target_role = clean_target_title(job.title, job.company)
     summaries = base_resume.get("summaries", {})
-    summary = summaries.get(match.profile) or summaries.get("frontend_pleno", "")
+    summary = summaries.get(match.profile, "")
+    if match.profile == "ai_automation":
+        summary = summary or summaries.get("fullstack_ai_applied", "")
+    summary = summary or summaries.get("frontend_pleno", "")
     if not summary:
         summary = base_resume.get("candidate", {}).get("headline", "")
 
@@ -203,6 +206,14 @@ async def tailor_resume(
         selected = ["backend_junior", "frontend_core", "tools_and_workflow"]
     elif match.profile == "fullstack_ai_applied":
         selected = ["frontend_core", "ai_and_automation", "frontend_practices", "backend_junior"]
+    elif match.profile == "ai_automation":
+        selected = [
+            "ai_and_automation",
+            "backend_junior",
+            "tools_and_workflow",
+            "frontend_core",
+            "frontend_practices",
+        ]
     selected = [
         key
         for key in selected

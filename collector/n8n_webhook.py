@@ -22,6 +22,7 @@ from collector.base import (
     stable_job_id,
     work_model,
 )
+from matcher.eligibility import evaluate_job_eligibility
 from matcher.scorer import score_job
 from models import JobPosting, JobSource
 from notifier.telegram import format_message
@@ -60,6 +61,7 @@ def process_alert(
     resume: dict[str, Any],
     output_dir: str,
     minimum_score: int,
+    allow_internships: bool = False,
 ) -> dict[str, Any]:
     job = JobPosting(
         id=alert.id or stable_job_id(alert.source, str(alert.url)),
@@ -117,14 +119,6 @@ def process_alert(
             "reason": "Vaga descartada: foco em desenvolvimento mobile.",
         }
 
-    if not is_within_recent_hours(job.posted_at, max_age_hours=24):
-        return {
-            "passed": False,
-            "rejected": True,
-            "job": job.model_dump(mode="json"),
-            "reason": "Vaga descartada: publicada há mais de 24 horas.",
-        }
-
     if requires_english(f"{job.title}\n{job.description}"):
         return {
             "passed": False,
@@ -141,6 +135,26 @@ def process_alert(
             "reason": "Vaga descartada: descrição em inglês.",
         }
 
+    eligibility = evaluate_job_eligibility(
+        job,
+        allow_internships=allow_internships,
+    )
+    if not eligibility.eligible:
+        return {
+            "passed": False,
+            "rejected": True,
+            "job": job.model_dump(mode="json"),
+            "reason": f"Vaga descartada: {eligibility.reason}.",
+        }
+
+    if not is_within_recent_hours(job.posted_at, max_age_hours=24):
+        return {
+            "passed": False,
+            "rejected": True,
+            "job": job.model_dump(mode="json"),
+            "reason": "Vaga descartada: publicada há mais de 24 horas.",
+        }
+
     saved = database.save_job(job)
     if not saved and not database.has_job(job.id):
         return {
@@ -151,7 +165,12 @@ def process_alert(
         }
     match = database.get_match(job.id)
     if match is None:
-        match = asyncio.run(score_job(job, resume))
+        if allow_internships:
+            match = asyncio.run(
+                score_job(job, resume, allow_internships=True)
+            )
+        else:
+            match = asyncio.run(score_job(job, resume))
         database.save_match(job.id, match)
     result: dict[str, Any] = {
         "passed": match.score >= minimum_score,
@@ -191,6 +210,7 @@ class N8nProcessingServer:
         resume: dict[str, Any],
         output_dir: str,
         minimum_score: int,
+        allow_internships: bool = False,
     ) -> None:
         if not token or len(token) < 24:
             raise RuntimeError(
@@ -203,6 +223,7 @@ class N8nProcessingServer:
         self.resume = resume
         self.output_dir = output_dir
         self.minimum_score = minimum_score
+        self.allow_internships = allow_internships
         self.server = self._create_server(host, port)
         self.thread = threading.Thread(
             target=self.server.serve_forever,
@@ -216,6 +237,7 @@ class N8nProcessingServer:
         resume = self.resume
         output_dir = self.output_dir
         minimum_score = self.minimum_score
+        allow_internships = self.allow_internships
 
         class RequestHandler(BaseHTTPRequestHandler):
             def log_message(self, format: str, *args: Any) -> None:
@@ -325,7 +347,12 @@ class N8nProcessingServer:
 
                 try:
                     result = process_alert(
-                        alert, database, resume, output_dir, minimum_score
+                        alert,
+                        database,
+                        resume,
+                        output_dir,
+                        minimum_score,
+                        allow_internships,
                     )
                 except Exception:
                     logger.exception("n8n_job_processing_failed")

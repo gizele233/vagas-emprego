@@ -29,6 +29,7 @@ from collector.github import collect_github
 from collector.jobspy import collect_jobspy
 from collector.programathor import collect_programathor
 from collector.remotar import collect_remotar
+from matcher.eligibility import evaluate_job_eligibility
 from models import JobPosting
 
 
@@ -137,6 +138,9 @@ def filter_search_jobs(
         "presencial": "presencial",
         "on-site": "presencial",
     }
+    allow_internships = bool(
+        config.get("eligibility", {}).get("allow_internships", False)
+    )
 
     filtered: list[JobPosting] = []
     seen: set[str] = set()
@@ -160,11 +164,17 @@ def filter_search_jobs(
         ):
             continue
         text = f"{job.title} {job.description}"
-        if not matches_keywords(text, keywords):
-            continue
         if requires_english(text):
             continue
         if is_english_description(job.description):
+            continue
+        eligibility = evaluate_job_eligibility(
+            job,
+            allow_internships=allow_internships,
+        )
+        if not eligibility.eligible:
+            continue
+        if eligibility.track != "ai_automation" and not matches_keywords(text, keywords):
             continue
         if normalized_models:
             normalized_job_model = normalize_text(job.work_model)

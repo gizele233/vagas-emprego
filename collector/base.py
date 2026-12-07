@@ -17,11 +17,22 @@ DetectorFactory.seed = 0
 logger = logging.getLogger(__name__)
 MAX_JOB_AGE_DAYS = 14
 KEYWORDS = [
-    "desenvolvedor frontend",
-    "frontend developer",
-    "desenvolvedor fullstack",
-    "fullstack developer",
-    "engenheiro de software frontend",
+    "frontend",
+    "front-end",
+    "react",
+    "next.js",
+    "nextjs",
+    "fullstack",
+    "full-stack",
+    "automacao",
+    "n8n",
+    "langchain",
+    "crewai",
+    "llm",
+    "mcp",
+    "rag",
+    "agentes ia",
+    "inteligencia artificial",
 ]
 IGNORED_KEYWORD_TERMS = {
     "de",
@@ -242,13 +253,14 @@ def is_excluded_seniority_title(title: str) -> bool:
     normalized = normalize_text(title)
     excluded_patterns = (
         r"\b(?:senior|sr\.?)\b",
+        r"\bstaff\b",
+        r"\bprincipal\b",
+        r"\b(?:lead|lider)\b",
+        r"\bhead\b",
         r"\b(?:especialista|specialist)\b",
         r"\b(?:gestor|gestora|gerente|manager)\b",
-        r"\b(?:tech\s*lead|technical\s+lead|team\s+lead)\b",
-        r"\b(?:lead|lider)\s+(?:frontend|front\s*end|software|engineering|"
-        r"engineer|tecnico|de\s+tecnologia|de\s+engenharia)\b",
-        r"\b(?:frontend|front\s*end|software|engineering|engineer)\s+"
-        r"(?:lead|lider)\b",
+        r"\b(?:diretor|diretora|director)\b",
+        r"\b(?:architect|arquiteto|arquiteta)\b",
     )
     return any(re.search(pattern, normalized) for pattern in excluded_patterns)
 
@@ -424,10 +436,51 @@ BRAZIL_ELIGIBILITY_INDICATORS = (
     "florianopolis",
     "recife",
     "campinas",
+    "brasilia",
+    "fortaleza",
+    "salvador",
+    "goiania",
+    "manaus",
+    "belem",
+    "sao luis",
+    "vitoria",
+    "natal",
+    "joao pessoa",
+    "maceio",
+    "teresina",
+    "campo grande",
+    "cuiaba",
+    "aracaju",
+    "joinville",
+    "londrina",
+    "maringa",
+    "ribeirao preto",
+    "sorocaba",
+    "sao jose dos campos",
     "latam",
     "latin america",
     "south america",
     "anywhere",
+)
+WORK_MODEL_ONLY_LOCATION_TERMS = re.compile(
+    r"\b(?:100%|full(?:y)?|trabalho|vaga|modelo|modalidade)?\s*"
+    r"(?:remoto|remote|home office|hibrido|hybrid|presencial|on[- ]?site|"
+    r"flexivel|flexible)\b",
+    re.IGNORECASE,
+)
+UNINFORMED_LOCATION_TERMS = re.compile(
+    r"\b(?:nao informado|not informed|nao informada|not specified|a combinar)\b",
+    re.IGNORECASE,
+)
+PORTUGUESE_TEXT_CUES = re.compile(
+    r"\b(?:desenvolvedor(?:a)?|engenheiro(?:a)?|programador(?:a)?|analista|"
+    r"estagio|estagiari[oa]|pleno|vaga|requisitos?|qualificacoes|"
+    r"diferencial|diferenciais|beneficios|experiencia|conhecimento|"
+    r"automacao|automacoes|inteligencia|solucoes|integracoes|aplicacoes|"
+    r"trabalho|trabalhar|atuar|atuacao|desenvolver|construir|criar|"
+    r"voce|nosso|nossa|empresa|remoto|hibrido|presencial|obrigatori[oa]|"
+    r"desejavel)\b",
+    re.IGNORECASE,
 )
 EXCLUSIVE_FOREIGN_LOCATION_PATTERNS = (
     r"\b(?:u\.s\.|us|usa|united states|estados unidos) only\b",
@@ -461,13 +514,47 @@ EXCLUSIVE_FOREIGN_LOCATION_PATTERNS = (
 NATIVE_BRAZILIAN_SOURCES = {"gupy", "programathor", "remotar"}
 
 
+def _is_uninformed_location(location: str) -> bool:
+    stripped = UNINFORMED_LOCATION_TERMS.sub(" ", normalize_text(location))
+    stripped = re.sub(r"[\s,;|/\\\-_.()]+", "", stripped)
+    return not stripped
+
+
+def _is_work_model_only_location(location: str) -> bool:
+    stripped = WORK_MODEL_ONLY_LOCATION_TERMS.sub(" ", normalize_text(location))
+    stripped = UNINFORMED_LOCATION_TERMS.sub(" ", stripped)
+    stripped = re.sub(r"[\s,;|/\\\-_.()]+", "", stripped)
+    return not stripped
+
+
+def _is_portuguese_job(job: JobPosting) -> bool:
+    sample = f"{job.title}\n{job.description}".strip()
+    if not sample:
+        return False
+    alphabetical_characters = sum(character.isalpha() for character in sample)
+    if alphabetical_characters >= 40:
+        try:
+            languages = detect_langs(sample)
+        except LangDetectException:
+            languages = []
+        if any(language.lang == "pt" and language.prob >= 0.7 for language in languages):
+            return True
+        if any(language.lang == "en" and language.prob >= 0.85 for language in languages):
+            return False
+
+    normalized = normalize_text(sample)
+    cue_matches = {match.group(0) for match in PORTUGUESE_TEXT_CUES.finditer(normalized)}
+    has_pt_diacritics = bool(re.search(r"[ãõç]", sample.casefold()))
+    return len(cue_matches) >= 2 or (has_pt_diacritics and len(cue_matches) >= 1)
+
+
 def is_brazil_eligible_job(job: JobPosting) -> bool:
     text = normalize_text(f"{job.location}\n{job.title}\n{job.description}")
     text = re.sub(r"[-_/]+", " ", text)
     if any(re.search(pattern, text) for pattern in EXCLUSIVE_FOREIGN_LOCATION_PATTERNS):
         return False
 
-    if not job.location.strip():
+    if _is_uninformed_location(job.location):
         return True
 
     source = normalize_text(job.source)
@@ -482,10 +569,13 @@ def is_brazil_eligible_job(job: JobPosting) -> bool:
         ):
             return True
 
-    return any(
+    if any(
         re.search(rf"(?<!\w){re.escape(indicator)}(?!\w)", text)
         for indicator in BRAZIL_ELIGIBILITY_INDICATORS
-    )
+    ):
+        return True
+
+    return _is_work_model_only_location(job.location) and _is_portuguese_job(job)
 
 
 def matches_keywords(text: str, keywords: list[str]) -> bool:

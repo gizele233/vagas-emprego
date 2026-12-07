@@ -36,12 +36,24 @@ Os coletores de Workable e SmartRecruiters usam os endpoints públicos por slug.
 ProgramaThor é consultado pela listagem HTML pública e Remotar pela API JSON
 pública; falhas de cada portal ou quadro são isoladas das demais fontes.
 
-### Prioridade de frameworks frontend
+### Trilhas elegíveis e prioridade de stacks
 
-O matcher prioriza vagas de Frontend que incluam React. Vagas focadas em
-Angular, Vue ou PHP sem mencionar React recebem nota máxima de 59 e não seguem
-para o Telegram. Vagas que incluam React junto com essas tecnologias continuam
-elegíveis; o filtro não exige exclusividade de React.
+O pipeline de coleta, filtragem e classificação aceita exclusivamente vagas de
+nível Júnior, Pleno ou sem senioridade sênior exigida que pertençam a uma das
+três trilhas abaixo:
+
+1. **Frontend (`frontend`):** exige React (`React`, `React.js`, `Next.js`) como
+   stack principal de interface. Vagas focadas apenas em Angular, Vue ou mobile
+   nativo sem React são descartadas antes do matcher.
+2. **Fullstack (`fullstack`):** exige React no frontend **e** Python ou Node.js
+   no backend (`Python`, `FastAPI`, `Django`, `Flask`, `Node.js`, `Express`,
+   `NestJS`, `Fastify`). Vagas fullstack focadas apenas em Java, C#, .NET, PHP
+   ou Ruby sem Python/Node.js são descartadas.
+3. **Automação de IA (`ai_automation`):** aceita qualquer stack ou ferramenta
+   (Python, Node/TypeScript, n8n, Make, Zapier, LangChain, CrewAI, MCP, RAG,
+   agentes, workflows, integrações com LLMs/APIs de IA), desde que haja foco
+   técnico/prático em automação, agentes ou integração com IA (descartando
+   vagas puramente comerciais ou de gestão).
 
 Vagas com data precisa fora da janela das últimas 24 horas são excluídas antes
 da pontuação, tanto na coleta quanto no webhook. Uma data sem horário é tratada
@@ -76,11 +88,15 @@ rejeitadas antes da persistência e do envio ao n8n. O JobSpy consulta somente
 
 ### Cargos excluídos
 
-Vagas cujo **título** indique senioridade Sênior/Senior/Sr., Especialista/
-Specialist, Gestor/Gerente/Manager ou Tech Lead/Líder Técnico são descartadas
-antes do matcher, tanto na coleta quanto no webhook. A verificação é
-feita no título, não na descrição: uma vaga de Desenvolvedor Frontend não é
-eliminada só porque menciona pessoas sêniores ou gestores com quem irá colaborar.
+Vagas cujo **título** ou **requisitos de experiência** indiquem perfil acima de
+Pleno (`Sênior`, `Senior`, `Sr`, `Staff`, `Principal`, `Lead`, `Tech Lead`,
+`Líder Técnico`, `Head`, `Manager`, `Gestor`, `Gerente`, `Diretor`, `Director`,
+`Especialista`, `Arquiteto`) são descartadas antes do matcher, tanto na coleta
+quanto no webhook. Vagas de `Estágio`/`Intern` também são rejeitadas por padrão,
+a menos que `eligibility.allow_internships` esteja definido como `true` em
+`config/companies.json`. A verificação na descrição foca em requisitos de
+experiência (como `5+ anos de experiência` ou exigência explícita de perfil
+sênior), evitando falsos positivos em textos genéricos de cultura/benefícios.
 
 ```mermaid
 flowchart LR

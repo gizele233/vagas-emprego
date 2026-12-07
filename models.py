@@ -11,6 +11,7 @@ MatchProfile = Literal[
     "fullstack_balanced",
     "fullstack_ai_applied",
     "backend_jr",
+    "ai_automation",
 ]
 JobSource = Literal[
     "SerpApi",

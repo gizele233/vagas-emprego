@@ -6,15 +6,11 @@ from typing import Any
 
 import httpx
 
-from collector.base import is_php_focused_job
+from collector.base import normalize_text
+from matcher.eligibility import EligibilityDecision, evaluate_job_eligibility
 from models import JobPosting, MatchResult
 
 logger = logging.getLogger(__name__)
-AI_APPLIED = (
-    "llm", "large language model", "chatbot", "chat bot", "agente", "agent",
-    "crew ai", "crewai", "mcp", "model context protocol", "n8n", "make.com",
-    "engenharia de prompt", "prompt engineering", "generative ai", "ia generativa",
-)
 CLASSICAL_ML = (
     "treinar modelos do zero", "train models from scratch", "deep learning",
     "machine learning engineer", "pytorch", "tensorflow", "mlops",
@@ -23,71 +19,80 @@ CLASSICAL_ML = (
 SENIOR_BACKEND = (
     "arquitetura distribuída", "distributed systems", "microsserviços complexos",
     "complex microservices", "kafka", "alta escala", "high scale",
+    "kubernetes", "mensageria",
     "liderança técnica de backend", "backend architecture",
 )
 FRONTEND_TERMS = (
-    "frontend", "front-end", "front end", "react", "vue", "javascript",
-    "typescript", "design system", "interface", "ui",
+    "frontend", "front-end", "front end", "react", "next.js", "nextjs", "vue", "javascript",
+    "typescript", "design system", "interface", "redux", "html", "css", "tailwind"
 )
 BACKEND_TERMS = (
-    "backend", "back-end", "back end", "api", "python", "node.js",
+    "backend", "back-end", "back end", "api", "python", "node.js", "nodejs",
     "spring boot", "sql", "microsserviço",
 )
-ALTERNATIVE_FRONTEND_FRAMEWORKS = (
-    r"(?<!\w)angular(?:\.js|js)?(?!\w)",
-    r"(?<!\w)vue(?:\.js|js)?(?!\w)",
-)
 REACT_FRAMEWORK = r"(?<!\w)react(?:\.js|js)?(?!\w)"
+NEXT_FRAMEWORK = r"(?<!\w)next(?:\.js|js)?(?!\w)"
 REST_API_SKILL = r"\b(?:apis?\s+rest(?:ful)?|rest(?:ful)?\s+apis?)\b"
 TEST_SKILL = r"\b(?:testes?|tests?|testing|unit\s+tests?|integration\s+tests?)\b"
 
 
 def _contains_any(text: str, terms: tuple[str, ...]) -> bool:
-    return any(term in text for term in terms)
+    normalized_text = normalize_text(text)
+    return any(normalize_text(term) in normalized_text for term in terms)
 
 
 def _skill_matches(skill: str, text: str) -> bool:
-    normalized_skill = skill.casefold()
+    normalized_skill = normalize_text(skill)
+    normalized_text = normalize_text(text)
+    short_skill = normalized_skill.split("(", maxsplit=1)[0].strip()
     if re.search(REACT_FRAMEWORK, normalized_skill):
-        return re.search(REACT_FRAMEWORK, text) is not None
+        return re.search(REACT_FRAMEWORK, normalized_text) is not None
     if "rest" in normalized_skill and "api" in normalized_skill:
-        return re.search(REST_API_SKILL, text) is not None
+        return re.search(REST_API_SKILL, normalized_text) is not None
     if re.search(r"\b(?:test|tests|testing|testes)\b", normalized_skill):
-        return re.search(TEST_SKILL, text) is not None
-    return bool(re.search(rf"(?<!\w){re.escape(normalized_skill)}(?!\w)", text))
+        return re.search(TEST_SKILL, normalized_text) is not None
+    aliases = {
+        "crewai": r"\b(?:crew\s*ai|crewai)\b",
+        "mcp": r"\b(?:mcp|model context protocol)\b",
+        "engenharia de prompt": r"\b(?:engenharia de prompt|prompt engineering)\b",
+        "node.js": r"\bnode(?:\.?js)?\b",
+        "make": (
+            r"\bmake\.com\b"
+            r"|\bmake\b.{0,40}\b(?:n8n|zapier|integromat|automac(?:ao|oes)|"
+            r"workflow|workflows|no[- ]?code|low[- ]?code|ia|ai)\b"
+            r"|\b(?:n8n|zapier|integromat|automac(?:ao|oes)|workflow|workflows|"
+            r"no[- ]?code|low[- ]?code|ia|ai)\b.{0,40}\bmake\b"
+        ),
+    }
+    pattern = aliases.get(short_skill, rf"(?<!\w){re.escape(short_skill)}(?!\w)")
+    return bool(re.search(pattern, normalized_text))
 
 
-def _profile(job: JobPosting, text: str) -> str:
-    title = job.title.lower()
+def _profile(job: JobPosting, text: str, track: str) -> str:
+    if track == "ai_automation":
+        return "ai_automation"
+    if track == "frontend":
+        return "frontend_pleno"
     front_count = sum(text.count(term) for term in FRONTEND_TERMS)
     back_count = sum(text.count(term) for term in BACKEND_TERMS)
-    frontend = _contains_any(title, ("frontend", "front-end", "front end"))
-    backend_only = _contains_any(title, ("backend", "back-end", "back end")) and not (
-        "fullstack" in title or "full-stack" in title
-    )
-    fullstack = "fullstack" in title or "full-stack" in title or (
-        frontend and _contains_any(text, ("backend", "back-end"))
-    )
-    ai = _contains_any(text, AI_APPLIED)
-    if backend_only:
-        return "backend_jr"
-    if fullstack and ai:
-        return "fullstack_ai_applied"
     if (
-        fullstack
-        and front_count > back_count * 1.15
+        front_count > back_count * 1.15
         and not _contains_any(text, SENIOR_BACKEND)
     ):
         return "fullstack_front_heavy"
-    if fullstack:
-        return "fullstack_balanced"
-    return "frontend_pleno"
+    return "fullstack_balanced"
 
 
-def _heuristic_score(job: JobPosting, resume: dict[str, Any]) -> tuple[int, str, str]:
-    title = job.title.lower()
-    text = f"{job.title}\n{job.description}".lower()
-    profile = _profile(job, text)
+def _heuristic_score(
+    job: JobPosting,
+    resume: dict[str, Any],
+    allow_internships: bool = False,
+) -> tuple[int, str, str]:
+    text = normalize_text(f"{job.title}\n{job.description}")
+    decision = evaluate_job_eligibility(job, allow_internships=allow_internships)
+    if not decision.eligible or decision.track is None:
+        return 0, "frontend_pleno", decision.reason
+    profile = _profile(job, text, decision.track)
     job_frontend = sum(text.count(term) for term in FRONTEND_TERMS)
     job_backend = sum(text.count(term) for term in BACKEND_TERMS)
     resume_skills = resume.get("skills", {})
@@ -99,22 +104,14 @@ def _heuristic_score(job: JobPosting, resume: dict[str, Any]) -> tuple[int, str,
     matched_skills = sorted(
         {skill for skill in skills if skill and _skill_matches(skill, text)}
     )
-    if profile == "backend_jr" and _contains_any(
-        text, ("júnior", "junior", "entry level", "estágio")
-    ):
-        score = 60 + min(len(matched_skills) * 5, 25)
-    elif profile.startswith("fullstack"):
+    if decision.track in {"fullstack", "ai_automation"}:
         score = 60 + min(len(matched_skills) * 5, 25)
     else:
         score = 65 + min(len(matched_skills) * 5, 25)
     reasons = []
-    if profile == "backend_jr":
-        if not _contains_any(text, ("júnior", "junior", "entry level", "estágio")):
-            score = min(score, 49)
-            reasons.append("vaga exclusivamente Backend sem senioridade Júnior explícita")
-        else:
-            reasons.append("vaga Backend compatível apenas quando limitada ao nível Júnior")
-    elif profile.startswith("fullstack"):
+    if decision.track == "ai_automation":
+        reasons.append("aderência à trilha técnica de automação de IA")
+    elif decision.track == "fullstack":
         if job_backend > job_frontend * 1.5 and job_backend > 5:
             score = min(score, 59)
             reasons.append("exigência predominante de Backend")
@@ -124,29 +121,11 @@ def _heuristic_score(job: JobPosting, resume: dict[str, Any]) -> tuple[int, str,
         else:
             reasons.append("escopo Fullstack compatível com Backend de suporte ou equilibrado")
     else:
-        reasons.append("alinhamento com atuação Frontend em nível Pleno")
+        reasons.append("alinhamento com atuação Frontend em React")
 
     if _contains_any(text, CLASSICAL_ML):
         score = min(score, 49)
         reasons.append("requisitos de Machine Learning/Data Science clássico acima do foco do perfil")
-    elif (
-        _contains_any(title, ("frontend", "front-end", "front end", "fullstack", "full-stack"))
-        and _contains_any(text, AI_APPLIED)
-        and profile != "backend_jr"
-        and score >= 60
-    ):
-        score = max(score, 75)
-        score = min(score + 8, 92)
-        reasons.append("bônus por IA aplicada a produto, agentes ou automação")
-    requires_alternative_framework = any(
-        re.search(pattern, text) for pattern in ALTERNATIVE_FRONTEND_FRAMEWORKS
-    ) or is_php_focused_job(job.title, job.description)
-    requires_react = re.search(REACT_FRAMEWORK, text) is not None
-    if requires_alternative_framework and not requires_react:
-        score = min(score, 59)
-        reasons.append(
-            "stack principal Angular/Vue/PHP sem React, abaixo da prioridade do perfil"
-        )
     if matched_skills:
         reasons.append(f"competências correspondentes: {', '.join(matched_skills[:8])}")
     return min(score, 100), profile, "; ".join(reasons)
@@ -168,16 +147,16 @@ async def _llm_score(
                 "role": "system",
                 "content": (
                     "Avalie aderência de vaga a currículo sem inventar competências. "
-                    "Respeite Frontend Pleno e Backend Júnior: Backend puro só passa "
-                    "se explicitamente Júnior; Fullstack com Backend sênior/distribuído "
-                    "deve ter nota abaixo de 60. IA aplicada a produto pode ser bônus; "
-                    "priorize vagas que usam React. Se a vaga de Frontend/Fullstack "
-                    "é focada em Angular, Vue ou PHP e não menciona React, limite a "
-                    "nota a 59; React junto com essas tecnologias é compatível. "
-                    "ML clássico pesado deve ter nota abaixo de 50. Retorne somente JSON "
-                    "com score (0-100), profile (um dos frontend_pleno, "
+                    "A vaga já foi validada em uma trilha: Frontend exige React/Next.js; "
+                    "Fullstack exige React e Python/Node.js; ai_automation aceita stack "
+                    "variada quando há implementação prática de automação, agentes ou "
+                    "integrações de IA. Avalie somente competências existentes no currículo. "
+                    "Não reclassifique a trilha nem compense senioridade excluída. "
+                    "Fullstack com exigência predominante de Backend avançado deve ficar "
+                    "abaixo de 60. Machine Learning clássico pesado deve ficar abaixo de 50. "
+                    "Retorne somente JSON com score (0-100), profile (um dos frontend_pleno, "
                     "fullstack_front_heavy, fullstack_balanced, fullstack_ai_applied, "
-                    "backend_jr) e reason (string, em português)."
+                    "backend_jr, ai_automation) e reason em português."
                 ),
             },
             {
@@ -204,17 +183,18 @@ async def _llm_score(
         response.raise_for_status()
     raw = response.json()["choices"][0]["message"]["content"]
     result = MatchResult.model_validate_json(raw)
-    # Hard business constraints override an LLM score.
-    if baseline.score < 60 or (
-        baseline.profile == "backend_jr" and baseline.score < 70
-    ):
+    # Hard eligibility and scoring constraints override an LLM result.
+    result.profile = baseline.profile
+    if baseline.score < 70:
         result.score = min(result.score, baseline.score)
-        result.profile = baseline.profile
         result.reason = f"{baseline.reason}. {result.reason}"
     elif (
         baseline.profile == "frontend_pleno"
         and baseline.score >= 70
-        and re.search(REACT_FRAMEWORK, f"{job.title}\n{job.description}".lower())
+        and (
+            re.search(REACT_FRAMEWORK, f"{job.title}\n{job.description}".lower())
+            or re.search(NEXT_FRAMEWORK, f"{job.title}\n{job.description}".lower())
+        )
     ):
         result.score = max(result.score, baseline.score)
         result.profile = baseline.profile
@@ -224,14 +204,20 @@ async def _llm_score(
     return result
 
 
-async def score_job(job: JobPosting, resume: dict[str, Any]) -> MatchResult:
-    score, profile, reason = _heuristic_score(job, resume)
+async def score_job(
+    job: JobPosting,
+    resume: dict[str, Any],
+    allow_internships: bool = False,
+) -> MatchResult:
+    score, profile, reason = _heuristic_score(job, resume, allow_internships)
     baseline = MatchResult(
         score=score,
         profile=profile,
         reason=reason,
         passed=score >= 70,
     )
+    if score == 0:
+        return baseline
     if not os.getenv("OPENAI_API_KEY"):
         return baseline
     try:

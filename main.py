@@ -54,6 +54,9 @@ def main() -> None:
         resume=resume,
         output_dir=os.getenv("OUTPUT_DIR", "output"),
         minimum_score=int(os.getenv("MIN_MATCH_SCORE", "70")),
+        allow_internships=bool(
+            search_config.get("eligibility", {}).get("allow_internships", False)
+        ),
     )
     scheduler: JobCollectionScheduler | None = None
     webhook_url = os.getenv("N8N_JOB_WEBHOOK_URL", "").strip()
