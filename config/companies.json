@@ -22,6 +22,16 @@
       "backend-br/vagas"
     ]
   },
+  "portals": {
+    "programathor": {
+      "enabled": true,
+      "max_pages": 3
+    },
+    "remotar": {
+      "enabled": true,
+      "max_pages": 20
+    }
+  },
   "ats_companies_config": "config/ats_companies.json",
   "scheduler": {
     "frequent_interval_minutes": 20,

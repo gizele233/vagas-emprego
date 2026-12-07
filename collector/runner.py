@@ -17,9 +17,18 @@ from collector.base import (
     normalize_text,
     requires_english,
 )
-from collector.ats import collect_ashby, collect_greenhouse, collect_gupy, collect_lever
+from collector.ats import (
+    collect_ashby,
+    collect_greenhouse,
+    collect_gupy,
+    collect_lever,
+    collect_smartrecruiters,
+    collect_workable,
+)
 from collector.github import collect_github
 from collector.jobspy import collect_jobspy
+from collector.programathor import collect_programathor
+from collector.remotar import collect_remotar
 from models import JobPosting
 
 
@@ -66,6 +75,8 @@ def _collector_list(
         ("Greenhouse", "greenhouse", collect_greenhouse),
         ("Lever", "lever", collect_lever),
         ("Ashby", "ashby", collect_ashby),
+        ("Workable", "workable", collect_workable),
+        ("SmartRecruiters", "smartrecruiters", collect_smartrecruiters),
     ):
         company_configs = ats_config.get(key, [])
         if company_configs:
@@ -74,6 +85,24 @@ def _collector_list(
                     name,
                     lambda entries=company_configs, collect=collector: collect(
                         entries, max_age_hours
+                    ),
+                )
+            )
+
+    portal_config = config.get("portals", {})
+    for name, collector, default_max_pages in (
+        ("Programathor", collect_programathor, 3),
+        ("Remotar", collect_remotar, 20),
+    ):
+        settings = portal_config.get(name.casefold(), {})
+        if settings.get("enabled", False):
+            collectors.append(
+                (
+                    name,
+                    lambda options=settings, collect=collector, page_limit=default_max_pages: collect(
+                        config.get("search_keywords", KEYWORDS),
+                        max_age_hours,
+                        int(options.get("max_pages", page_limit)),
                     ),
                 )
             )

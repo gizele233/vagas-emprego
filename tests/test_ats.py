@@ -12,6 +12,8 @@ from collector.ats import (
     collect_greenhouse,
     collect_gupy,
     collect_lever,
+    collect_smartrecruiters,
+    collect_workable,
 )
 from collector.github import collect_github
 
@@ -269,3 +271,145 @@ def test_public_ats_collectors_filter_to_recent_jobs(
     assert len(jobs) == 1
     assert jobs[0].source == expected_source
     assert jobs[0].title == "Frontend React"
+
+
+def test_workable_collector_filters_old_and_foreign_jobs(monkeypatch):
+    now = datetime.now(timezone.utc)
+    payload = {
+        "name": "Brazil Company",
+        "jobs": [
+            {
+                "title": "Frontend React Developer",
+                "shortcode": "BRA-123",
+                "published_at": now.isoformat(),
+                "location": {"city": "São Paulo", "country": "Brazil"},
+                "description": "<p>Build React interfaces.</p>",
+                "employment_type": "Full-time",
+            },
+            {
+                "title": "Frontend Developer",
+                "shortcode": "US-123",
+                "published_at": now.isoformat(),
+                "location": {"country": "United States"},
+                "description": "Remote role.",
+            },
+            {
+                "title": "Old Frontend Developer",
+                "shortcode": "OLD-123",
+                "published_at": "2020-01-01T00:00:00Z",
+                "location": {"country": "Brazil"},
+            },
+        ],
+    }
+    requested_urls = []
+
+    class FakeResponse:
+        def json(self):
+            return payload
+
+    async def fake_get(_client, url, params=None):
+        requested_urls.append(url)
+        return FakeResponse()
+
+    async def no_wait():
+        return None
+
+    monkeypatch.setattr("collector.ats._ats_get", fake_get)
+    monkeypatch.setattr("collector.ats._request_pause", no_wait)
+
+    jobs = asyncio.run(collect_workable(["brazil-company"]))
+
+    assert len(jobs) == 1
+    assert jobs[0].source == "Workable"
+    assert jobs[0].company == "Brazil Company"
+    assert jobs[0].location == "São Paulo, Brazil"
+    assert jobs[0].description == "Build React interfaces."
+    assert str(jobs[0].url) == (
+        "https://apply.workable.com/brazil-company/j/BRA-123/"
+    )
+    assert requested_urls == [
+        "https://apply.workable.com/api/v1/widget/accounts/brazil-company"
+    ]
+
+
+def test_smartrecruiters_filters_location_and_date_before_detail(monkeypatch):
+    now = datetime.now(timezone.utc)
+    listings = {
+        "totalFound": 3,
+        "content": [
+            {
+                "id": "br-1",
+                "name": "Frontend React Developer",
+                "postingUrl": "https://jobs.example.com/br-1",
+                "releasedDate": now.isoformat(),
+                "location": {
+                    "city": "São Paulo",
+                    "country": "br",
+                    "fullLocation": "São Paulo, Brazil",
+                },
+            },
+            {
+                "id": "us-1",
+                "name": "Frontend Developer",
+                "postingUrl": "https://jobs.example.com/us-1",
+                "releasedDate": now.isoformat(),
+                "location": {
+                    "country": "us",
+                    "fullLocation": "United States",
+                },
+            },
+            {
+                "id": "old-1",
+                "name": "Old Frontend Developer",
+                "postingUrl": "https://jobs.example.com/old-1",
+                "releasedDate": "2020-01-01T00:00:00Z",
+                "location": {
+                    "country": "br",
+                    "fullLocation": "Brazil",
+                },
+            },
+        ],
+    }
+    requested_urls = []
+
+    class FakeResponse:
+        def __init__(self, payload):
+            self.payload = payload
+
+        def json(self):
+            return self.payload
+
+    async def fake_get(_client, url, params=None):
+        requested_urls.append(url)
+        if url.endswith("/br-1"):
+            return FakeResponse(
+                {
+                    "postingUrl": "https://jobs.example.com/br-1",
+                    "jobAd": {
+                        "sections": {
+                            "jobDescription": {
+                                "title": "Job Description",
+                                "text": "<p>Build React interfaces in Brazil.</p>",
+                            }
+                        }
+                    },
+                }
+            )
+        return FakeResponse(listings)
+
+    async def no_wait():
+        return None
+
+    monkeypatch.setattr("collector.ats._ats_get", fake_get)
+    monkeypatch.setattr("collector.ats._request_pause", no_wait)
+
+    jobs = asyncio.run(collect_smartrecruiters(["brazil-company"]))
+
+    assert len(jobs) == 1
+    assert jobs[0].source == "SmartRecruiters"
+    assert jobs[0].company == "brazil-company"
+    assert jobs[0].description == "Build React interfaces in Brazil."
+    assert requested_urls == [
+        "https://api.smartrecruiters.com/v1/companies/brazil-company/postings",
+        "https://api.smartrecruiters.com/v1/companies/brazil-company/postings/br-1",
+    ]

@@ -242,7 +242,14 @@ class JobCollectionScheduler:
                 "config_path": str(self.ats_config_path),
                 "validated_platforms": [
                     platform
-                    for platform in ("gupy", "greenhouse", "lever", "ashby")
+                    for platform in (
+                        "gupy",
+                        "greenhouse",
+                        "lever",
+                        "ashby",
+                        "workable",
+                        "smartrecruiters",
+                    )
                     if filtered_config.get(platform)
                 ],
             },

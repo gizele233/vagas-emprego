@@ -5,12 +5,15 @@ import random
 import re
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import urljoin
 
 import httpx
+from bs4 import BeautifulSoup
 
 from collector.base import (
     KEYWORDS,
     as_job,
+    is_brazil_eligible_job,
     is_within_recent_hours,
     matches_keywords,
     retry_request,
@@ -43,6 +46,46 @@ def _published_at(value: Any) -> str | None:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed.astimezone(timezone.utc).isoformat()
+
+
+def _location_text(value: Any) -> str:
+    if isinstance(value, dict):
+        parts = [
+            str(value.get(key, ""))
+            for key in (
+                "fullLocation",
+                "name",
+                "city",
+                "region",
+                "countryName",
+                "country",
+            )
+            if value.get(key)
+        ]
+        country_code = str(value.get("countryCode", "")).casefold()
+        country_names = {
+            "br": "Brazil",
+            "us": "United States",
+            "ca": "Canada",
+            "gb": "United Kingdom",
+            "uk": "United Kingdom",
+            "de": "Germany",
+            "fr": "France",
+        }
+        if country_code in country_names:
+            parts.append(country_names[country_code])
+        if value.get("remote") or value.get("isRemote"):
+            parts.append("Remote")
+        return ", ".join(dict.fromkeys(parts))
+    return text_value(value)
+
+
+def _strip_html(value: Any) -> str:
+    return BeautifulSoup(text_value(value), "html.parser").get_text(" ", strip=True)
+
+
+def _known_recent_date(posted_at: str | None, max_age_hours: int) -> bool:
+    return bool(posted_at and is_within_recent_hours(posted_at, max_age_hours))
 
 
 async def _ats_get(
@@ -315,4 +358,246 @@ async def collect_ashby(
                         jobs.append(job)
             except Exception:
                 logger.exception("ats_company_collection_failed", extra={"platform": "Ashby", "board": board})
+    return jobs
+
+
+async def collect_workable(
+    configs: list[dict[str, str] | str], max_age_hours: int = 24
+) -> list[JobPosting]:
+    jobs: list[JobPosting] = []
+    async with httpx.AsyncClient(timeout=TIMEOUT, headers=HEADERS) as client:
+        for index, entry in enumerate(configs):
+            config = _normalize_company_config(entry, "account")
+            account = config.get("account", config.get("slug", ""))
+            if not account:
+                continue
+            if index:
+                await _request_pause()
+            try:
+                response = await _ats_get(
+                    client,
+                    f"https://apply.workable.com/api/v1/widget/accounts/{account}",
+                )
+                payload = response.json()
+                listings = payload.get("jobs", [])
+                if not isinstance(listings, list):
+                    raise ValueError("Workable returned an invalid jobs list.")
+                for item in listings:
+                    if not isinstance(item, dict):
+                        continue
+                    posted_at = _published_at(
+                        item.get("published_at")
+                        or item.get("publishedAt")
+                        or item.get("published_on")
+                        or item.get("created_at")
+                        or item.get("createdAt")
+                    )
+                    if not _known_recent_date(posted_at, max_age_hours):
+                        continue
+
+                    location = _location_text(item.get("location"))
+                    if item.get("remote") or item.get("telecommuting"):
+                        location = f"{location} Remote".strip()
+                    description = " ".join(
+                        _strip_html(item.get(key))
+                        for key in (
+                            "description",
+                            "requirements",
+                            "benefits",
+                            "full_description",
+                        )
+                        if item.get(key)
+                    )
+                    title = str(item.get("title", "")).strip()
+                    shortcode = str(item.get("shortcode", "")).strip()
+                    url = (
+                        item.get("url")
+                        or item.get("application_url")
+                        or item.get("applicationUrl")
+                    )
+                    if not url and shortcode:
+                        url = f"https://apply.workable.com/{account}/j/{shortcode}/"
+                    if not url:
+                        continue
+                    job = as_job(
+                        "Workable",
+                        config.get("company")
+                        if config.get("company") != account
+                        else payload.get("name", account),
+                        title,
+                        urljoin(f"https://apply.workable.com/{account}/", str(url or "")),
+                        description,
+                        location,
+                        text_value(item.get("employment_type") or item.get("type")),
+                        posted_at,
+                    )
+                    if job and is_brazil_eligible_job(job):
+                        jobs.append(job)
+            except Exception:
+                logger.exception(
+                    "ats_company_collection_failed",
+                    extra={"platform": "Workable", "account": account},
+                )
+    return jobs
+
+
+def _smartrecruiters_location(value: Any) -> str:
+    if not isinstance(value, dict):
+        return _location_text(value)
+    location = dict(value)
+    country = str(location.get("country", "")).casefold()
+    if len(country) == 2:
+        location["countryCode"] = country
+        location["country"] = ""
+    return _location_text(location)
+
+
+def _smartrecruiters_description(payload: dict[str, Any]) -> str:
+    job_ad = payload.get("jobAd", {})
+    sections = job_ad.get("sections", {}) if isinstance(job_ad, dict) else {}
+    if isinstance(sections, dict):
+        values = sections.values()
+    elif isinstance(sections, list):
+        values = sections
+    else:
+        return ""
+    parts = []
+    for section in values:
+        if isinstance(section, dict):
+            text = _strip_html(section.get("text", ""))
+            if text:
+                parts.append(text)
+    return "\n".join(parts)
+
+
+async def collect_smartrecruiters(
+    configs: list[dict[str, str] | str], max_age_hours: int = 24
+) -> list[JobPosting]:
+    jobs: list[JobPosting] = []
+    async with httpx.AsyncClient(timeout=TIMEOUT, headers=HEADERS) as client:
+        for index, entry in enumerate(configs):
+            config = _normalize_company_config(entry, "company_slug")
+            company_slug = config.get("company_slug", config.get("slug", ""))
+            if not company_slug:
+                continue
+            if index:
+                await _request_pause()
+            try:
+                offset = 0
+                limit = 100
+                while True:
+                    response = await _ats_get(
+                        client,
+                        f"https://api.smartrecruiters.com/v1/companies/{company_slug}/postings",
+                        params={"limit": limit, "offset": offset},
+                    )
+                    payload = response.json()
+                    listings = payload.get("content", [])
+                    if not isinstance(listings, list):
+                        raise ValueError(
+                            "SmartRecruiters returned an invalid postings list."
+                        )
+                    if not listings:
+                        break
+
+                    listing_dates = [
+                        _published_at(item.get("releasedDate"))
+                        for item in listings
+                        if isinstance(item, dict)
+                    ]
+                    page_is_old = bool(listing_dates) and all(
+                        posted_at
+                        and not is_within_recent_hours(posted_at, max_age_hours)
+                        for posted_at in listing_dates
+                    )
+
+                    candidates: list[tuple[dict[str, Any], JobPosting]] = []
+                    for item in listings:
+                        if not isinstance(item, dict):
+                            continue
+                        posted_at = _published_at(item.get("releasedDate"))
+                        if not _known_recent_date(posted_at, max_age_hours):
+                            continue
+                        location = _smartrecruiters_location(item.get("location"))
+                        company = config.get("company")
+                        if not company or company == company_slug:
+                            company = text_value(
+                                item.get("company", {}).get("name")
+                                if isinstance(item.get("company"), dict)
+                                else ""
+                            ) or company_slug
+                        job = as_job(
+                            "SmartRecruiters",
+                            company,
+                            item.get("name", ""),
+                            item.get("postingUrl", ""),
+                            "",
+                            location,
+                            text_value(item.get("typeOfEmployment")),
+                            posted_at,
+                        )
+                        if job and is_brazil_eligible_job(job):
+                            candidates.append((item, job))
+
+                    semaphore = asyncio.Semaphore(3)
+
+                    async def fetch_detail(
+                        listing: dict[str, Any],
+                        candidate: JobPosting,
+                    ) -> JobPosting | None:
+                        posting_id = listing.get("id")
+                        if not posting_id:
+                            return None
+                        async with semaphore:
+                            await _request_pause()
+                            try:
+                                detail_response = await _ats_get(
+                                    client,
+                                    "https://api.smartrecruiters.com/v1/companies/"
+                                    f"{company_slug}/postings/{posting_id}",
+                                )
+                                details = detail_response.json()
+                                detailed_job = candidate.model_copy(
+                                    update={
+                                        "description": _smartrecruiters_description(details),
+                                        "employment_type": text_value(
+                                            details.get("typeOfEmployment")
+                                        )
+                                        or candidate.employment_type,
+                                    }
+                                )
+                                return (
+                                    detailed_job
+                                    if is_brazil_eligible_job(detailed_job)
+                                    else None
+                                )
+                            except Exception:
+                                logger.exception(
+                                    "ats_posting_detail_failed",
+                                    extra={
+                                        "platform": "SmartRecruiters",
+                                        "company": company_slug,
+                                        "posting_id": posting_id,
+                                    },
+                                )
+                                return None
+
+                    jobs.extend(
+                        job
+                        for job in await asyncio.gather(
+                            *(fetch_detail(item, job) for item, job in candidates)
+                        )
+                        if job is not None
+                    )
+
+                    offset += len(listings)
+                    total_found = int(payload.get("totalFound", 0))
+                    if page_is_old or offset >= total_found or len(listings) < limit:
+                        break
+                    await _request_pause()
+            except Exception:
+                logger.exception(
+                    "ats_company_collection_failed",
+                    extra={"platform": "SmartRecruiters", "company": company_slug},
+                )
     return jobs

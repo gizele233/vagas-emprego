@@ -13,7 +13,14 @@ from typing import Any, Callable
 
 import httpx
 
-PLATFORMS = ("gupy", "greenhouse", "lever", "ashby")
+PLATFORMS = (
+    "gupy",
+    "greenhouse",
+    "lever",
+    "ashby",
+    "workable",
+    "smartrecruiters",
+)
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -23,6 +30,8 @@ SLUG_FIELDS = {
     "greenhouse": "board_token",
     "lever": "site",
     "ashby": "board",
+    "workable": "account",
+    "smartrecruiters": "company_slug",
 }
 SLUG_PATTERN = re.compile(r"^[A-Za-z0-9._-]+$")
 
@@ -95,6 +104,13 @@ def _url_for(platform: str, slug: str) -> str:
         return f"https://api.lever.co/v0/postings/{slug}?mode=json"
     if platform == "ashby":
         return f"https://api.ashbyhq.com/posting-api/job-board/{slug}"
+    if platform == "workable":
+        return f"https://apply.workable.com/api/v1/widget/accounts/{slug}"
+    if platform == "smartrecruiters":
+        return (
+            "https://api.smartrecruiters.com/v1/companies/"
+            f"{slug}/postings?limit=1"
+        )
     raise ValueError(f"Plataforma não suportada: {platform}")
 
 
@@ -142,7 +158,25 @@ def validate_config_slugs(
                 report[platform].network_errors.append(slug)
                 progress(f"[Erro de rede] {platform}: {slug} ({error})")
         else:
-            if response.status_code == 200:
+            valid_response = response.status_code == 200
+            if valid_response and platform in {"workable", "smartrecruiters"}:
+                try:
+                    payload = response.json()
+                except ValueError:
+                    payload = None
+                if platform == "workable":
+                    valid_response = (
+                        isinstance(payload, dict)
+                        and isinstance(payload.get("jobs"), list)
+                        and bool(payload.get("name"))
+                    )
+                else:
+                    valid_response = (
+                        isinstance(payload, dict)
+                        and isinstance(payload.get("content"), list)
+                        and isinstance(payload.get("totalFound"), int)
+                    )
+            if valid_response:
                 report[platform].valid.append(slug)
                 progress(f"[Válido] {platform}: {slug}")
             else:

@@ -30,6 +30,11 @@ def test_extract_slugs_supports_string_lists_and_collector_objects():
         "greenhouse": ["greenhouseco", {"board_token": "another-gh"}],
         "lever": ["leverco", {"site": "another-lever"}],
         "ashby": ["ashbyco", {"board": "another-ashby"}],
+        "workable": ["workableco", {"account": "another-workable"}],
+        "smartrecruiters": [
+            "smartrecruitersco",
+            {"company_slug": "another-smartrecruiters"},
+        ],
     }
 
     assert extract_slugs(config) == {
@@ -37,11 +42,52 @@ def test_extract_slugs_supports_string_lists_and_collector_objects():
         "greenhouse": ["greenhouseco", "another-gh"],
         "lever": ["leverco", "another-lever"],
         "ashby": ["ashbyco", "another-ashby"],
+        "workable": ["workableco", "another-workable"],
+        "smartrecruiters": ["smartrecruitersco", "another-smartrecruiters"],
     }
 
 
 def test_gupy_validation_uses_public_career_page():
     assert _url_for("gupy", "gupyco") == "https://gupyco.gupy.io/"
+
+
+def test_new_platform_validation_urls():
+    assert _url_for("workable", "workableco") == (
+        "https://apply.workable.com/api/v1/widget/accounts/workableco"
+    )
+    assert _url_for("smartrecruiters", "smartrecruitersco") == (
+        "https://api.smartrecruiters.com/v1/companies/"
+        "smartrecruitersco/postings?limit=1"
+    )
+
+
+def test_new_platform_validation_checks_public_json_shapes():
+    config = {
+        "workable": ["valid-workable", "bad-workable"],
+        "smartrecruiters": ["valid-smartrecruiters", "bad-smartrecruiters"],
+    }
+
+    def fake_get(url, *, headers, timeout):
+        if "valid-workable" in url:
+            return httpx.Response(200, json={"name": "Company", "jobs": []})
+        if "bad-workable" in url:
+            return httpx.Response(200, json={"error": "not an account"})
+        if "valid-smartrecruiters" in url:
+            return httpx.Response(200, json={"totalFound": 0, "content": []})
+        return httpx.Response(200, json={"error": "not a board"})
+
+    reports = validate_config_slugs(
+        config,
+        platforms=("workable", "smartrecruiters"),
+        http_get=fake_get,
+        sleep_fn=lambda _delay: None,
+        progress=lambda _message: None,
+    )
+
+    assert reports["workable"].valid == ["valid-workable"]
+    assert reports["workable"].invalid == [("bad-workable", 200)]
+    assert reports["smartrecruiters"].valid == ["valid-smartrecruiters"]
+    assert reports["smartrecruiters"].invalid == [("bad-smartrecruiters", 200)]
 
 
 def test_validation_reports_valid_invalid_and_network_errors():

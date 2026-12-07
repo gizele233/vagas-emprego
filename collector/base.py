@@ -441,6 +441,8 @@ EXCLUSIVE_FOREIGN_LOCATION_PATTERNS = (
     r"(?:the )?(?:u\.s\.|us|usa|united states|canada|uk|united kingdom|"
     r"eu|european union|europe|emea)\b",
     r"\b(?:u\.s\.|us|usa|united states|canada|uk|united kingdom) residents only\b",
+    r"\bonly (?:u\.s\.|us|usa|united states|canada|uk|united kingdom|"
+    r"eu|european union|europe|emea)(?:-based)? residents?\b",
     r"\bonly open to (?:candidates|applicants|residents) (?:located in|from|in) "
     r"(?:the )?(?:u\.s\.|us|usa|united states|canada|uk|united kingdom|"
     r"eu|europe|emea)\b",

@@ -7,8 +7,8 @@ uma mensagem e PDF para o n8n enviar ao Telegram. A candidatura continua
 
 ## Fluxo
 
-1. A cada 20 minutos, o Python consulta GitHub Issues e os quadros ATS
-  configurados; JobSpy consulta Indeed e LinkedIn a cada 120 minutos.
+1. A cada 20 minutos, o Python consulta GitHub Issues, quadros ATS configurados,
+   ProgramaThor e Remotar; JobSpy consulta Indeed e LinkedIn a cada 120 minutos.
 2. Os coletores independentes normalizam as vagas e mantêm apenas publicações
   das últimas 24 horas, com tolerância curta para diferenças de relógio.
 3. Vagas são deduplicadas no SQLite por URL e por empresa+título normalizados
@@ -31,6 +31,10 @@ O JobSpy usa mecanismos públicos de listagem de vagas e pode sofrer bloqueios;
 o LinkedIn recebe limite de resultados, pausas e circuit-breaker. O projeto não
 contorna login, CAPTCHA ou proteções anti-bot. O webhook continua aceitando
 vagas normalizadas de outras fontes autorizadas.
+
+Os coletores de Workable e SmartRecruiters usam os endpoints públicos por slug.
+ProgramaThor é consultado pela listagem HTML pública e Remotar pela API JSON
+pública; falhas de cada portal ou quadro são isoladas das demais fontes.
 
 ### Prioridade de frameworks frontend
 

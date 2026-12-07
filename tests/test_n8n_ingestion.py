@@ -170,6 +170,25 @@ def test_process_job_accepts_github_and_preserves_search_id(api):
     assert database.has_job("github-stable-job-id")
 
 
+@pytest.mark.parametrize(
+    "source",
+    ["Workable", "SmartRecruiters", "Programathor", "Remotar"],
+)
+def test_process_job_accepts_new_collector_sources_without_changing_payload(
+    api, source
+):
+    api_url, database = api
+    job = {**valid_job(), "source": source}
+
+    status, result = request(api_url, "/process-job", job)
+
+    assert status == 200
+    assert result["passed"] is True
+    assert result["job"]["source"] == source
+    assert result["pdf_base64"]
+    assert database.has_job(result["job"]["id"])
+
+
 def test_process_job_score_69_does_not_return_pdf(api, monkeypatch):
     api_url, _ = api
 

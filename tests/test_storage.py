@@ -54,3 +54,20 @@ def test_legacy_serpapi_rows_remain_readable_after_collector_removal(tmp_path):
 
     assert database.save_job(legacy_job)
     assert database.pending_jobs() == [legacy_job]
+
+
+def test_new_source_names_round_trip_through_database(tmp_path):
+    database = JobDatabase(tmp_path / "jobs.db")
+    sources = ("Workable", "SmartRecruiters", "Programathor", "Remotar")
+
+    for source in sources:
+        job = JobPosting(
+            id=f"{source}-job",
+            title=f"Frontend Developer {source}",
+            company=f"Company {source}",
+            source=source,
+            url=f"https://example.com/{source.lower()}",
+        )
+        assert database.save_job(job)
+
+    assert {job.source for job in database.pending_jobs()} == set(sources)

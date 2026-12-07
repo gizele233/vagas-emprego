@@ -6,14 +6,18 @@ import pytest
 from collector.base import (
     is_brazil_eligible_job,
     is_excluded_seniority_title,
-        is_english_description,
+    is_english_description,
     is_mobile_focused_job,
     is_php_focused_job,
     is_within_recent_hours,
     is_within_recent_days,
     requires_english,
 )
-from collector.runner import collect_all, collect_all_with_errors, filter_search_jobs
+from collector.runner import (
+    collect_all,
+    collect_all_with_errors,
+    filter_search_jobs,
+)
 from models import JobPosting
 
 
@@ -264,37 +268,6 @@ def test_search_filter_keeps_php_job_for_matcher_framework_scoring():
 
 
 def test_search_filter_excludes_jobs_requiring_english():
-
-
-    def test_search_filter_excludes_english_descriptions_but_keeps_portuguese_technical_text():
-        english = make_job(
-            "english-description",
-            "Frontend Developer",
-            "Remoto",
-            "We are looking for a frontend developer to join our team. "
-            "You will build accessible interfaces with React and TypeScript, "
-            "collaborate with product designers, and improve the user experience.",
-        )
-        portuguese = make_job(
-            "portuguese-description",
-            "Desenvolvedora Frontend",
-            "Remoto",
-            "Buscamos pessoa desenvolvedora para criar interfaces acessíveis com "
-            "React e TypeScript, colaborar com designers de produto e melhorar "
-            "a experiência de quem usa nossa plataforma.",
-        )
-
-        results = filter_search_jobs(
-            [english, portuguese],
-            {
-                "search_keywords": ["frontend"],
-                "work_model": ["Remoto"],
-            },
-        )
-
-        assert [job.id for job in results] == ["portuguese-description"]
-        assert is_english_description(english.description) is True
-        assert is_english_description(portuguese.description) is False
     required = make_job(
         "english-required",
         "Frontend Developer",
@@ -323,6 +296,37 @@ def test_search_filter_excludes_jobs_requiring_english():
     )
 
     assert results == [optional, explicitly_not_required]
+
+
+def test_search_filter_excludes_english_descriptions_but_keeps_portuguese_technical_text():
+    english = make_job(
+        "english-description",
+        "Frontend Developer",
+        "Remoto",
+        "We are looking for a frontend developer to join our team. "
+        "You will build accessible interfaces with React and TypeScript, "
+        "collaborate with product designers, and improve the user experience.",
+    )
+    portuguese = make_job(
+        "portuguese-description",
+        "Desenvolvedora Frontend",
+        "Remoto",
+        "Buscamos pessoa desenvolvedora para criar interfaces acessíveis com "
+        "React e TypeScript, colaborar com designers de produto e melhorar "
+        "a experiência de quem usa nossa plataforma.",
+    )
+
+    results = filter_search_jobs(
+        [english, portuguese],
+        {
+            "search_keywords": ["frontend"],
+            "work_model": ["Remoto"],
+        },
+    )
+
+    assert [job.id for job in results] == ["portuguese-description"]
+    assert is_english_description(english.description) is True
+    assert is_english_description(portuguese.description) is False
 
 
 @pytest.mark.parametrize(
@@ -539,3 +543,60 @@ def test_runner_separates_frequent_sources_from_jobspy(monkeypatch):
     assert jobspy == [indeed_job]
     assert jobspy_errors == []
     assert {name for name, _ in captured} == {"github", "greenhouse", "jobspy"}
+
+
+def test_new_collectors_are_registered_and_fail_independently(monkeypatch):
+    collected = []
+    workable_job = make_job("workable", "Frontend React", "Remoto", source="Workable")
+    smartrecruiters_job = make_job(
+        "smartrecruiters", "Frontend React", "Remoto", source="SmartRecruiters"
+    )
+    remotar_job = make_job("remotar", "Frontend React", "Remoto", source="Remotar")
+
+    async def collect_workable(configs, max_age_hours):
+        collected.append(("Workable", configs, max_age_hours))
+        return [workable_job]
+
+    async def collect_smartrecruiters(configs, max_age_hours):
+        collected.append(("SmartRecruiters", configs, max_age_hours))
+        return [smartrecruiters_job]
+
+    async def collect_programathor(search_terms, max_age_hours, max_pages):
+        collected.append(("Programathor", search_terms, max_age_hours, max_pages))
+        raise RuntimeError("ProgramaThor unavailable")
+
+    async def collect_remotar(search_terms, max_age_hours, max_pages):
+        collected.append(("Remotar", search_terms, max_age_hours, max_pages))
+        return [remotar_job]
+
+    monkeypatch.setattr("collector.runner.collect_workable", collect_workable)
+    monkeypatch.setattr(
+        "collector.runner.collect_smartrecruiters", collect_smartrecruiters
+    )
+    monkeypatch.setattr("collector.runner.collect_programathor", collect_programathor)
+    monkeypatch.setattr("collector.runner.collect_remotar", collect_remotar)
+    config = {
+        "max_age_hours": 24,
+        "search_keywords": ["frontend"],
+        "ats": {
+            "workable": ["workable-account"],
+            "smartrecruiters": ["smartrecruiters-company"],
+        },
+        "portals": {
+            "programathor": {"enabled": True, "max_pages": 1},
+            "remotar": {"enabled": True, "max_pages": 2},
+        },
+    }
+
+    jobs, failed_sources = asyncio.run(collect_all_with_errors(config))
+
+    assert {job.source for job in jobs} == {
+        "Workable",
+        "SmartRecruiters",
+        "Remotar",
+    }
+    assert failed_sources == ["Programathor"]
+    assert ("Workable", ["workable-account"], 24) in collected
+    assert ("SmartRecruiters", ["smartrecruiters-company"], 24) in collected
+    assert ("Programathor", ["frontend"], 24, 1) in collected
+    assert ("Remotar", ["frontend"], 24, 2) in collected
