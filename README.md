@@ -51,12 +51,24 @@ design mobile-first ou colaboração com equipes mobile.
 
 ### Filtro de inglês
 
-Vagas que indiquem inglês como requisito obrigatório são descartadas antes da
+Descrições identificadas como escritas em inglês são descartadas antes da
 pontuação, tanto na busca automática quanto em vagas enviadas ao webhook.
-Menções explicitamente opcionais — como “diferencial”, “desejável” ou “nice
-to have” — não eliminam a vaga. O filtro examina o texto recebido da vaga; se
-a fonte não trouxer os requisitos completos, a detecção pode não identificar
-uma exigência que não esteja presente no payload.
+Descrições curtas ou com idioma incerto não são descartadas por esse critério.
+Também são descartadas vagas que indiquem inglês como requisito obrigatório;
+menções explicitamente opcionais — como “diferencial”, “desejável” ou “nice to
+have” — não eliminam a vaga por si só.
+
+### Filtro geográfico
+
+A coleta e o endpoint de processamento aceitam vagas com localização no Brasil
+ou indicação explícita de elegibilidade para Brasil/LATAM. Fontes brasileiras
+nativas e repositórios brasileiros de vagas no GitHub são aceitos por padrão.
+Quando o campo de localização está ausente, a vaga não é descartada apenas por
+isso; restrições explícitas de residência ou autorização de trabalho no exterior
+continuam sendo rejeitadas.
+Restrições exclusivas a EUA, Canadá, Reino Unido, União Europeia ou EMEA são
+rejeitadas antes da persistência e do envio ao n8n. O JobSpy consulta somente
+`Brazil` e descarta resultados do agregador que não confirmem elegibilidade.
 
 ### Cargos excluídos
 

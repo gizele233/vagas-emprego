@@ -21,6 +21,10 @@ JobSource = Literal[
     "Lever",
     "Ashby",
     "GitHub",
+    "Programathor",
+    "Remotar",
+    "Workable",
+    "SmartRecruiters",
 ]
 
 

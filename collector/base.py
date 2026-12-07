@@ -8,8 +8,11 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import httpx
+from langdetect import DetectorFactory, LangDetectException, detect_langs
 
 from models import JobPosting
+
+DetectorFactory.seed = 0
 
 logger = logging.getLogger(__name__)
 MAX_JOB_AGE_DAYS = 14
@@ -392,6 +395,95 @@ def requires_english(text: str) -> bool:
         ):
             return True
     return False
+
+
+def is_english_description(description: str) -> bool:
+    alphabetical_characters = sum(character.isalpha() for character in description)
+    if alphabetical_characters < 80:
+        return False
+    try:
+        languages = detect_langs(description)
+    except LangDetectException:
+        return False
+    return any(
+        language.lang == "en" and language.prob >= 0.85 for language in languages
+    )
+
+
+BRAZIL_ELIGIBILITY_INDICATORS = (
+    "brazil",
+    "brazilian",
+    "brasil",
+    "brasileiro",
+    "brasileira",
+    "sao paulo",
+    "rio de janeiro",
+    "belo horizonte",
+    "curitiba",
+    "porto alegre",
+    "florianopolis",
+    "recife",
+    "campinas",
+    "latam",
+    "latin america",
+    "south america",
+    "anywhere",
+)
+EXCLUSIVE_FOREIGN_LOCATION_PATTERNS = (
+    r"\b(?:u\.s\.|us|usa|united states|estados unidos) only\b",
+    r"\b(?:eu|european union|europe|uk|united kingdom|canada) only\b",
+    r"\b(?:germany|france|india|australia) only\b",
+    r"\bemea\b",
+    r"\b(?:must be )?(?:legally )?authori[sz]ed to work in (?:the )?"
+    r"(?:u\.s\.|us|usa|united states|canada|uk|united kingdom|eu|"
+    r"european union|europe|emea)\b",
+    r"\b(?:must )?(?:reside|be located|be based) only in "
+    r"(?:the )?(?:u\.s\.|us|usa|united states|canada|uk|united kingdom|"
+    r"eu|european union|europe|emea)\b",
+    r"\b(?:u\.s\.|us|usa|united states|canada|uk|united kingdom) residents only\b",
+    r"\bonly open to (?:candidates|applicants|residents) (?:located in|from|in) "
+    r"(?:the )?(?:u\.s\.|us|usa|united states|canada|uk|united kingdom|"
+    r"eu|europe|emea)\b",
+    r"\b(?:must|should) be (?:based|located) in "
+    r"(?:the )?(?:u\.s\.|us|usa|united states|canada|uk|united kingdom|"
+    r"eu|european union|europe|emea)\b",
+    r"\banywhere (?:in|within) (?:the )?(?:u\.s\.|us|usa|united states|"
+    r"canada|uk|united kingdom|eu|european union|europe|emea)\b",
+    r"\b(?:must|should) (?:reside|live|be located|be based) in "
+    r"(?:the )?(?:u\.s\.|us|usa|united states|canada|uk|united kingdom|"
+    r"eu|european union|europe|emea)\b",
+    r"\bonly (?:for )?(?:residents?|candidates?|applicants?) (?:of|from|in) "
+    r"(?:the )?(?:u\.s\.|us|usa|united states|canada|uk|united kingdom|"
+    r"eu|european union|europe|emea)\b",
+)
+NATIVE_BRAZILIAN_SOURCES = {"gupy", "programathor", "remotar"}
+
+
+def is_brazil_eligible_job(job: JobPosting) -> bool:
+    text = normalize_text(f"{job.location}\n{job.title}\n{job.description}")
+    text = re.sub(r"[-_/]+", " ", text)
+    if any(re.search(pattern, text) for pattern in EXCLUSIVE_FOREIGN_LOCATION_PATTERNS):
+        return False
+
+    if not job.location.strip():
+        return True
+
+    source = normalize_text(job.source)
+    if source in NATIVE_BRAZILIAN_SOURCES:
+        return True
+    if source == "github":
+        repository_parts = normalize_text(job.company).strip("/").split("/")
+        if any(
+            part in {"br", "brasil", "brazil"}
+            or part.endswith(("br", "brasil", "brazil"))
+            for part in repository_parts
+        ):
+            return True
+
+    return any(
+        re.search(rf"(?<!\w){re.escape(indicator)}(?!\w)", text)
+        for indicator in BRAZIL_ELIGIBILITY_INDICATORS
+    )
 
 
 def matches_keywords(text: str, keywords: list[str]) -> bool:

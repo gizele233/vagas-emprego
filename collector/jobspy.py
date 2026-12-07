@@ -7,7 +7,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from collector.base import as_job, is_within_recent_hours
+from collector.base import as_job, is_brazil_eligible_job, is_within_recent_hours
 from models import JobPosting
 
 logger = logging.getLogger(__name__)
@@ -72,15 +72,17 @@ def _jobs_from_frame(frame: Any, source: str) -> list[JobPosting]:
             _value(record, "date_posted") or None,
         )
         if job:
-            jobs.append(job.model_copy(update={"work_model": "Remoto" if remote else "Não informado"}))
+            job = job.model_copy(
+                update={"work_model": "Remoto" if remote else "Não informado"}
+            )
+            if is_brazil_eligible_job(job):
+                jobs.append(job)
     return jobs
 
 
 def _scrape(
     site: str,
     term: str,
-    location: str,
-    country_indeed: str,
     hours_old: int,
     results_wanted: int,
     linkedin_fetch_description: bool,
@@ -90,8 +92,8 @@ def _scrape(
     frame = scrape_jobs(
         site_name=[site],
         search_term=term,
-        location=location,
-        country_indeed=country_indeed,
+        location="Brazil",
+        country_indeed="Brazil",
         hours_old=hours_old,
         results_wanted=results_wanted,
         linkedin_fetch_description=linkedin_fetch_description,
@@ -110,8 +112,6 @@ async def collect_jobspy(config: dict[str, Any]) -> list[JobPosting]:
     if not terms:
         return []
 
-    location = str(config.get("location", "Brazil"))
-    country_indeed = str(config.get("country_indeed", "Brazil"))
     hours_old = int(config.get("hours_old", 24))
     results_wanted = min(int(config.get("results_wanted", 15)), 15)
     linkedin_fetch_description = bool(config.get("linkedin_fetch_description", False))
@@ -131,8 +131,6 @@ async def collect_jobspy(config: dict[str, Any]) -> list[JobPosting]:
                     _scrape,
                     "indeed",
                     term,
-                    location,
-                    country_indeed,
                     hours_old,
                     results_wanted,
                     False,
@@ -157,8 +155,6 @@ async def collect_jobspy(config: dict[str, Any]) -> list[JobPosting]:
                     _scrape,
                     "linkedin",
                     term,
-                    location,
-                    country_indeed,
                     hours_old,
                     results_wanted,
                     linkedin_fetch_description,

@@ -13,7 +13,9 @@ from urllib.parse import parse_qs, urlsplit
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, ValidationError
 
 from collector.base import (
+    is_brazil_eligible_job,
     is_excluded_seniority_title,
+    is_english_description,
     is_mobile_focused_job,
     is_within_recent_hours,
     requires_english,
@@ -88,6 +90,14 @@ def process_alert(
             "reason": "A vaga já foi reservada para envio ao Telegram.",
         }
 
+    if not is_brazil_eligible_job(job):
+        return {
+            "passed": False,
+            "rejected": True,
+            "job": job.model_dump(mode="json"),
+            "reason": "Vaga descartada: localização não elegível para Brasil/LATAM.",
+        }
+
     if is_excluded_seniority_title(job.title):
         return {
             "passed": False,
@@ -121,6 +131,14 @@ def process_alert(
             "rejected": True,
             "job": job.model_dump(mode="json"),
             "reason": "Vaga descartada: exige inglês.",
+        }
+
+    if is_english_description(job.description):
+        return {
+            "passed": False,
+            "rejected": True,
+            "job": job.model_dump(mode="json"),
+            "reason": "Vaga descartada: descrição em inglês.",
         }
 
     saved = database.save_job(job)

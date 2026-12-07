@@ -102,6 +102,7 @@ def valid_job() -> dict:
         "company": "Exemplo",
         "url": "https://example.com/vaga/123",
         "description": "React, TypeScript e APIs REST.",
+        "location": "Brasil",
     }
 
 
@@ -229,6 +230,69 @@ def test_process_job_rejects_mandatory_english_before_matching(api, monkeypatch)
     assert result["reason"] == "Vaga descartada: exige inglês."
     assert "match" not in result
     assert not database.has_job(result["job"]["id"])
+
+
+def test_process_job_rejects_english_description_before_matching(api, monkeypatch):
+    api_url, database = api
+
+    async def scoring_must_not_run(*args):
+        raise AssertionError("English descriptions should be rejected before scoring.")
+
+    monkeypatch.setattr("collector.n8n_webhook.score_job", scoring_must_not_run)
+    job = {
+        **valid_job(),
+        "description": (
+            "We are looking for a frontend developer to join our team. "
+            "You will build accessible interfaces with React and TypeScript, "
+            "collaborate with product designers, and improve the user experience."
+        ),
+    }
+
+    status, result = request(api_url, "/process-job", job)
+
+    assert status == 200
+    assert result["passed"] is False
+    assert result["rejected"] is True
+    assert result["reason"] == "Vaga descartada: descrição em inglês."
+    assert "match" not in result
+    assert not database.has_job(result["job"]["id"])
+
+
+def test_process_job_rejects_foreign_only_role_before_matching(api, monkeypatch):
+    api_url, database = api
+
+    async def scoring_must_not_run(*args):
+        raise AssertionError("Foreign-only jobs should be rejected before scoring.")
+
+    monkeypatch.setattr("collector.n8n_webhook.score_job", scoring_must_not_run)
+    job = {
+        **valid_job(),
+        "location": "Remote, United States only",
+        "description": "Must be authorized to work in the US.",
+    }
+
+    status, result = request(api_url, "/process-job", job)
+
+    assert status == 200
+    assert result["passed"] is False
+    assert result["rejected"] is True
+    assert result["reason"] == (
+        "Vaga descartada: localização não elegível para Brasil/LATAM."
+    )
+    assert "match" not in result
+    assert not database.has_job(result["job"]["id"])
+
+
+def test_process_job_accepts_job_without_location(api):
+    api_url, _ = api
+    job = {**valid_job(), "location": ""}
+
+    status, result = request(api_url, "/process-job", job)
+
+    assert status == 200
+    assert result["passed"] is True
+    assert result.get("rejected") is not True
+    assert result["pdf_base64"]
 
 
 def test_process_job_rejects_vacancy_older_than_24_hours_before_matching(

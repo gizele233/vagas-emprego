@@ -4,7 +4,9 @@ from datetime import datetime, timezone
 import pytest
 
 from collector.base import (
+    is_brazil_eligible_job,
     is_excluded_seniority_title,
+        is_english_description,
     is_mobile_focused_job,
     is_php_focused_job,
     is_within_recent_hours,
@@ -21,6 +23,7 @@ def make_job(
     work_model: str,
     description: str = "",
     source: str = "Greenhouse",
+    location: str = "Brasil",
 ) -> JobPosting:
     return JobPosting(
         id=job_id,
@@ -29,8 +32,148 @@ def make_job(
         source=source,
         url=f"https://example.com/{job_id}",
         description=description,
+        location=location,
         work_model=work_model,
     )
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "São Paulo, Brasil",
+        "Rio de Janeiro, Brazil",
+        "Belo Horizonte",
+        "Curitiba",
+        "Porto Alegre",
+        "Florianópolis",
+        "Recife",
+        "Campinas",
+        "Remote, LATAM",
+        "Anywhere",
+    ],
+)
+def test_geographic_filter_accepts_brazil_and_latam_locations(location):
+    job = make_job("br-role", "Frontend Developer", "Remoto", location=location)
+
+    assert is_brazil_eligible_job(job) is True
+
+
+@pytest.mark.parametrize(
+    ("location", "description"),
+    [
+        ("US only", "Remote role"),
+        ("US-only", "Remote role"),
+        ("Remote", "United States only"),
+        ("Remote", "Must be authorized to work in the US."),
+        ("Remote", "Candidates must reside in the United States."),
+        ("EU only", "Remote role"),
+        ("UK only", "Remote role"),
+        ("Canada only", "Remote role"),
+        ("EMEA", "Remote role"),
+        ("Remote", "Only open to candidates located in the United States."),
+        ("Remote", "Anywhere in the US; must be authorized to work there."),
+        ("Remote", "Must be authorized to work in the EU."),
+        ("United States", "Remote role"),
+        ("", "Must be authorized to work in the US."),
+    ],
+)
+def test_geographic_filter_rejects_exclusive_foreign_locations(location, description):
+    job = make_job(
+        "foreign-role",
+        "Frontend Developer",
+        "Remoto",
+        description=description,
+        location=location,
+    )
+
+    assert is_brazil_eligible_job(job) is False
+
+
+def test_geographic_filter_uses_title_and_description_and_native_sources():
+    latam_description = make_job(
+        "latam-description",
+        "Frontend Developer, Brazil or LATAM",
+        "Remoto",
+        location="Remote",
+    )
+    brazilian_source = make_job(
+        "gupy-job",
+        "Desenvolvedora Frontend",
+        "Remoto",
+        source="Gupy",
+        location="",
+    )
+    programathor_source = make_job(
+        "programathor-job",
+        "Desenvolvedora Frontend",
+        "Remoto",
+        source="Programathor",
+        location="",
+    )
+    remotar_source = make_job(
+        "remotar-job",
+        "Desenvolvedora Frontend",
+        "Remoto",
+        source="Remotar",
+        location="",
+    )
+    github_brazil = make_job(
+        "github-br-job",
+        "Desenvolvedora Frontend",
+        "Remoto",
+        source="GitHub",
+        location="",
+    ).model_copy(update={"company": "frontendbr/vagas"})
+    github_brasil = github_brazil.model_copy(
+        update={"id": "github-brasil-job", "company": "react-brasil/vagas"}
+    )
+
+    assert is_brazil_eligible_job(latam_description) is True
+    assert is_brazil_eligible_job(brazilian_source) is True
+    assert is_brazil_eligible_job(programathor_source) is True
+    assert is_brazil_eligible_job(remotar_source) is True
+    assert is_brazil_eligible_job(github_brazil) is True
+    assert is_brazil_eligible_job(github_brasil) is True
+
+
+def test_search_filter_drops_jobs_without_brazil_eligibility():
+    eligible = make_job(
+        "brazil-eligible",
+        "Frontend Developer",
+        "Remoto",
+        location="Remote, LATAM",
+    )
+    foreign = make_job(
+        "us-only",
+        "Frontend Developer",
+        "Remoto",
+        description="Must be authorized to work in the US.",
+        location="Remote",
+    )
+
+    results = filter_search_jobs(
+        [eligible, foreign],
+        {"search_keywords": ["frontend"], "work_model": ["Remoto"]},
+    )
+
+    assert [job.id for job in results] == ["brazil-eligible"]
+
+
+def test_search_filter_keeps_job_when_location_is_missing():
+    job = make_job(
+        "unknown-location",
+        "Frontend Developer",
+        "Remoto",
+        description="React, TypeScript e APIs REST.",
+        location="",
+    )
+
+    results = filter_search_jobs(
+        [job],
+        {"search_keywords": ["frontend"], "work_model": ["Remoto"]},
+    )
+
+    assert results == [job]
 
 
 def test_search_filter_matches_keywords_and_remote_synonyms_and_deduplicates():
@@ -121,6 +264,37 @@ def test_search_filter_keeps_php_job_for_matcher_framework_scoring():
 
 
 def test_search_filter_excludes_jobs_requiring_english():
+
+
+    def test_search_filter_excludes_english_descriptions_but_keeps_portuguese_technical_text():
+        english = make_job(
+            "english-description",
+            "Frontend Developer",
+            "Remoto",
+            "We are looking for a frontend developer to join our team. "
+            "You will build accessible interfaces with React and TypeScript, "
+            "collaborate with product designers, and improve the user experience.",
+        )
+        portuguese = make_job(
+            "portuguese-description",
+            "Desenvolvedora Frontend",
+            "Remoto",
+            "Buscamos pessoa desenvolvedora para criar interfaces acessíveis com "
+            "React e TypeScript, colaborar com designers de produto e melhorar "
+            "a experiência de quem usa nossa plataforma.",
+        )
+
+        results = filter_search_jobs(
+            [english, portuguese],
+            {
+                "search_keywords": ["frontend"],
+                "work_model": ["Remoto"],
+            },
+        )
+
+        assert [job.id for job in results] == ["portuguese-description"]
+        assert is_english_description(english.description) is True
+        assert is_english_description(portuguese.description) is False
     required = make_job(
         "english-required",
         "Frontend Developer",

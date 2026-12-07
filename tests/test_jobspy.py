@@ -56,6 +56,7 @@ def test_jobspy_scrape_uses_requested_market_and_rate_limit_options(
                     "title": "Frontend Developer",
                     "company": "Empresa",
                     "job_url": "https://example.com/job/1",
+                    "location": "Brazil",
                     "date_posted": "2026-12-04T10:00:00Z",
                 }
             ]
@@ -64,7 +65,7 @@ def test_jobspy_scrape_uses_requested_market_and_rate_limit_options(
     fake_module.scrape_jobs = fake_scrape_jobs
     monkeypatch.setitem(sys.modules, "jobspy", fake_module)
 
-    jobs = _scrape("linkedin", "Frontend", "Brazil", "Brazil", 24, 15, False)
+    jobs = _scrape("linkedin", "Frontend", 24, 15, False)
 
     assert len(jobs) == 1
     assert captured == {
@@ -89,8 +90,6 @@ def test_jobspy_linkedin_block_opens_circuit_but_preserves_indeed(
     def fake_scrape(
         site,
         term,
-        location,
-        country_indeed,
         hours_old,
         results_wanted,
         linkedin_fetch_description,
@@ -99,8 +98,6 @@ def test_jobspy_linkedin_block_opens_circuit_but_preserves_indeed(
             (
                 site,
                 term,
-                location,
-                country_indeed,
                 hours_old,
                 results_wanted,
                 linkedin_fetch_description,
@@ -117,7 +114,7 @@ def test_jobspy_linkedin_block_opens_circuit_but_preserves_indeed(
                             "company": "Indeed Company",
                             "job_url": f"https://example.com/{term}",
                             "description": "React role",
-                            "date_posted": "2026-12-04T10:00:00Z",
+                            "location": "Brazil",
                         }
                     ]
                 ),
@@ -139,8 +136,8 @@ def test_jobspy_linkedin_block_opens_circuit_but_preserves_indeed(
         collect_jobspy(
             {
                 "terms": ["Frontend", "React"],
-                "location": "Brazil",
-                "country_indeed": "Brazil",
+                "location": "United States",
+                "country_indeed": "USA",
                 "hours_old": 24,
                 "results_wanted": 15,
                 "linkedin_fetch_description": False,
@@ -151,8 +148,37 @@ def test_jobspy_linkedin_block_opens_circuit_but_preserves_indeed(
 
     assert [job.source for job in jobs] == ["Indeed", "Indeed"]
     assert [call[0] for call in calls] == ["indeed", "indeed", "linkedin"]
-    assert calls[-1][2:7] == ("Brazil", "Brazil", 24, 15, False)
+    assert calls[-1][2:5] == (24, 15, False)
     assert _linkedin_cooldown_is_active()
+
+
+def test_jobspy_discards_results_from_fallback_countries():
+    frame = FakeFrame(
+        [
+            {
+                "title": "Frontend Developer",
+                "company": "Brazil Company",
+                "job_url": "https://example.com/brazil",
+                "location": "Remote, Brazil",
+            },
+            {
+                "title": "Frontend Developer",
+                "company": "US Company",
+                "job_url": "https://example.com/us",
+                "location": "Remote, United States",
+            },
+            {
+                "title": "Frontend Developer",
+                "company": "Canada Company",
+                "job_url": "https://example.com/canada",
+                "location": "Remote, Canada",
+            },
+        ]
+    )
+
+    jobs = _jobs_from_frame(frame, "Indeed")
+
+    assert [job.company for job in jobs] == ["Brazil Company"]
 
 
 def _linkedin_cooldown_is_active() -> bool:

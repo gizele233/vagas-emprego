@@ -8,7 +8,9 @@ from collector.base import (
     KEYWORDS,
     collect_independently,
     collect_independently_with_errors,
+    is_brazil_eligible_job,
     is_excluded_seniority_title,
+    is_english_description,
     is_mobile_focused_job,
     is_within_recent_hours,
     matches_keywords,
@@ -114,6 +116,8 @@ def filter_search_jobs(
             continue
         seen.add(job.id)
 
+        if not is_brazil_eligible_job(job):
+            continue
         if is_excluded_seniority_title(job.title):
             continue
         if is_mobile_focused_job(job.title, job.description):
@@ -130,6 +134,8 @@ def filter_search_jobs(
         if not matches_keywords(text, keywords):
             continue
         if requires_english(text):
+            continue
+        if is_english_description(job.description):
             continue
         if normalized_models:
             normalized_job_model = normalize_text(job.work_model)
