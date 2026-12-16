@@ -18,6 +18,7 @@ from collector.base import (
     is_english_description,
     is_mobile_focused_job,
     is_within_recent_hours,
+    normalize_text,
     requires_english,
     stable_job_id,
     work_model,
@@ -90,6 +91,14 @@ def process_alert(
             "duplicate": True,
             "job_id": job.id,
             "reason": "A vaga já foi reservada para envio ao Telegram.",
+        }
+
+    if normalize_text(job.work_model) in {"hibrido", "hybrid", "presencial", "on-site"}:
+        return {
+            "passed": False,
+            "rejected": True,
+            "job": job.model_dump(mode="json"),
+            "reason": f"Vaga descartada: modelo de trabalho {job.work_model} não é remoto.",
         }
 
     if not is_brazil_eligible_job(job):
